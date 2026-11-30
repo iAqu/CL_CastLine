@@ -406,11 +406,20 @@ local function playCelebrationSequence(layer, sequenceToken)
 	end)
 end
 
-local function playSideCannonsSequence(layer, sequenceToken)
+local function playSideCannonsSequence(layer, sequenceToken, immediateFirstBatch)
+	local emitSide = makeEmitSideConfetti(layer)
+	if immediateFirstBatch then
+		local firstParticle = #layer.activeParticles + 1
+		SIDE_CANNONS_SEQUENCE[1].apply(emitSide)
+		for index = firstParticle, #layer.activeParticles do
+			syncParticleFrame(layer, layer.activeParticles[index])
+		end
+	end
 	task.spawn(function()
 		local elapsed = 0
-		local emitSide = makeEmitSideConfetti(layer)
-		for _, step in SIDE_CANNONS_SEQUENCE do
+		local firstStep = if immediateFirstBatch then 2 else 1
+		for index = firstStep, #SIDE_CANNONS_SEQUENCE do
+			local step = SIDE_CANNONS_SEQUENCE[index]
 			task.wait(step.delay - elapsed)
 			elapsed = step.delay
 			if layer.sequenceToken ~= sequenceToken then
@@ -453,10 +462,14 @@ function UiConfettiUtil.play(parentGui, preset, options)
 		return
 	end
 	local startDelay = options and options.startDelay or 0
+	local immediateFirstBatch = preset == "sideCannons" and options and options.immediateFirstBatch == true
 	layer.zIndex = options and options.zIndex or DEFAULT_ZINDEX
 	layer.container.ZIndex = layer.zIndex
 	if preset == "sideCannons" then
 		layer.gravity = SIDE_CANNONS_GRAVITY
+		if options and options.repeatSideCannons and not layer.sideCannonsElapsed then
+			layer.sideCannonsElapsed = 0
+		end
 	else
 		layer.gravity = CELEBRATION_GRAVITY
 	end
@@ -468,13 +481,15 @@ function UiConfettiUtil.play(parentGui, preset, options)
 			return
 		end
 		if preset == "sideCannons" then
-			playSideCannonsSequence(layer, sequenceToken)
+			playSideCannonsSequence(layer, sequenceToken, immediateFirstBatch)
 		else
 			playCelebrationSequence(layer, sequenceToken)
 		end
 	end
 	if startDelay > 0 then
 		task.delay(startDelay, playSequence)
+	elseif immediateFirstBatch then
+		playSequence()
 	else
 		task.defer(playSequence)
 	end

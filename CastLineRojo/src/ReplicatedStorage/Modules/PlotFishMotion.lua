@@ -2,6 +2,7 @@ local HttpService = game:GetService("HttpService")
 
 local FishingAssets = require(script.Parent.FishingAssets)
 local ItemStatUtil = require(script.Parent.ItemStatUtil)
+local SeahorsePose = require(script.Parent.SeahorsePose)
 local PlotWorkspaceUtil = require(script.Parent.PlotWorkspaceUtil)
 
 local PlotFishMotion = {
@@ -46,6 +47,7 @@ function PlotFishMotion.GetGeometry(item, weight: number, boundary: BasePart)
 	local scale = ItemStatUtil.GetScaleRatio(item, weight, template)
 	return {
 		template = template,
+		uprightSwimmer = SeahorsePose.IsUprightSwimmer(template.Name),
 		scale = scale,
 		radius = metrics.radius * scale,
 		bottom = metrics.bottom * scale,
@@ -228,6 +230,11 @@ function PlotFishMotion.SwimAccent(move: Move, now: number): (number, number)
 	local bank = math.rad(8) * math.clamp(yawDelta / (math.pi * 0.5), -1, 1) * math.sin(math.pi * turn)
 	local kick = if move.swimming then math.sin(math.pi * math.clamp(elapsed / 0.25, 0, 1)) else 0
 	return bank, kick
+end
+
+function PlotFishMotion.DisplayPose(pose: CFrame, bank: number, uprightSwimmer: boolean): CFrame
+	local roll = if uprightSwimmer then bank * 0.5 else bank
+	return pose * CFrame.Angles(0, 0, roll)
 end
 
 function PlotFishMotion.SampleEntry(boundary, position, swim, radius, bottom, elapsed)

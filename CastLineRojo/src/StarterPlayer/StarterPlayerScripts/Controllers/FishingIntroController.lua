@@ -209,7 +209,6 @@ local function prepareTeaching(state)
 		presentCaught = function(bite, now, camera)
 			if not state.caughtAt then
 				state.caughtAt = now
-				UiConfettiUtil.startSideCannons(state.sequence.gui)
 			end
 			return state.scene:PresentCatch(bite, now - state.caughtAt, camera)
 		end,

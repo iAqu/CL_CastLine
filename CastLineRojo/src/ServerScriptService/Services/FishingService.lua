@@ -73,6 +73,11 @@ local function getSession(player: Player, token)
 	return nil
 end
 
+local function getStrength(playerData, rod)
+	local training = playerData.Training
+	return Depth.Strength(training and training.Level or 1, rod.StrengthBoost, training and training.StrengthOffset)
+end
+
 local function ownsUltraLuck(profile)
 	local passes = profile.Data.GamePasses
 	return passes and passes[Constants.GAMEPASS.MEGA_LUCK] == true
@@ -219,15 +224,9 @@ local function beginFishing(player: Player, eventSlotId: number?)
 	if not baitPart then
 		return failure("Bait model unavailable")
 	end
-	local trainingData = profile.Data.Training
-	local strength = Depth.Strength(
-		trainingData and trainingData.Level or 1,
-		rod.StrengthBoost,
-		trainingData and trainingData.StrengthOffset
-	)
-	local reachable = Depth.GetReachable(zones, strength)
-	local deepest = reachable[#reachable]
-	if not deepest then
+	local strengthLimit = if Onboarding.IsActiveStage(stage) then 0 else profile.Data.FishingStrengthLimit
+	local castTarget = Depth.GetCastTarget(zones, getStrength(profile.Data, rod), strengthLimit)
+	if not castTarget then
 		return failure("Fishing zones unavailable")
 	end
 	now = Workspace:GetServerTimeNow()
@@ -264,7 +263,7 @@ local function beginFishing(player: Player, eventSlotId: number?)
 		baitId = baitId,
 		bait = bait,
 		baitSize = baitPart.Size * Config.BaitFlightScale,
-		castTarget = deepest.maximum,
+		castTarget = castTarget,
 		initialYaw = random:NextNumber(0, 2 * math.pi),
 		meterStartsAt = now + 0.25,
 		eggPool = if PetFeatureConfig.Enabled then FishingRoll.GetEggPool(EggsData, math.huge, Assets.GetEgg) else {},
@@ -306,6 +305,39 @@ end
 
 function FishingService.Client:Begin(player: Player)
 	return beginFishing(player)
+end
+
+function FishingService.Client:SetStrengthLimit(player: Player, limit: unknown)
+	local profile = PlayerDataService:GetProfile(player)
+	if not profile or not profile:IsActive() then
+		return failure("Your fishing data is still loading", "ProfileNotReady")
+	end
+	local playerData = profile.Data
+	local onboarding = playerData.FishingOnboarding
+	if not getLiveCharacter(player)
+		or FishingService:IsActive(player)
+		or player:GetAttribute("IsTraining") == true
+		or Onboarding.IsActiveStage(onboarding and onboarding.Stage)
+		or Knit.GetService("FishingIntroService"):IsActive(player)
+	then
+		return failure("Finish what you're doing before adjusting strength.", "FishingBusy")
+	end
+	if type(limit) ~= "number" or Depth.NormalizeStrengthLimit(limit) ~= limit then
+		return failure("Invalid fishing strength", "InvalidFishingStrength")
+	end
+	local rod = RodsData[RodInventory.GetEquippedId(playerData)]
+	if not rod then
+		return failure("Fishing rod unavailable")
+	end
+	local strength = getStrength(playerData, rod)
+	local maximum = Depth.GetCastTarget(zones, strength)
+	if not maximum or limit > maximum then
+		return failure("That strength is outside your current range.", "InvalidFishingStrength")
+	end
+	local selection = if limit == 0 then 0 else Depth.GetCastTarget(zones, strength, limit)
+	playerData.FishingStrengthLimit = selection
+	player:SetAttribute(Depth.StrengthLimitAttribute, selection)
+	return { ok = true, limit = selection }
 end
 
 function FishingService.Client:JoinEvent(player: Player, slotId: number)

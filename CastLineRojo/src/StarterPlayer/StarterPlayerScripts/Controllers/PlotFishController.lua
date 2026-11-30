@@ -313,6 +313,7 @@ function PlotFishController:KnitStart()
 
 		local display = {
 			boundary = boundary,
+			uprightSwimmer = geometry.uprightSwimmer,
 			bodyToPivot = bodyToPivot,
 			model = model,
 			ownerId = ownerId,
@@ -460,8 +461,7 @@ function PlotFishController:KnitStart()
 					bank *= math.clamp((elapsed - contact) / (PlotFishMotion.ENTRY_DURATION - contact), 0, 1)
 				end
 			end
-			pose *= CFrame.Angles(0, 0, bank)
-			display.model:PivotTo(pose * display.bodyToPivot)
+			display.model:PivotTo(PlotFishMotion.DisplayPose(pose, bank, display.uprightSwimmer) * display.bodyToPivot)
 			if not display.animation then
 				display.animation = FishAnimationController.new(display.model, display.started, nil, "SwimLoop")
 			end

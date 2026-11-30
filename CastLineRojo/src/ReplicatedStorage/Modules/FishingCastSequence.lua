@@ -100,7 +100,10 @@ function FishingCastSequence:_celebrateCatch(bite, confettiOptions)
 		-- Present 在鱼体本帧定位完成后消费，和信息揭晓、音效同帧出现。
 		bite.showcasePending = true
 	end
-	UiConfettiUtil.play(self.gui, "sideCannons", confettiOptions)
+	local cannonOptions = table.clone(confettiOptions or {})
+	cannonOptions.immediateFirstBatch = true
+	cannonOptions.repeatSideCannons = self.options and self.options.presentCaught ~= nil
+	UiConfettiUtil.play(self.gui, "sideCannons", cannonOptions)
 	if self.fishAudio then
 		self.fishAudio:PlayShowcase()
 	end
@@ -1972,8 +1975,8 @@ function FishingCastSequence:_deepCatchCamera(target, time, viewport)
 	local contactTime = Config.GetDeepCatchContactTime()
 	if time >= contactTime then
 		local anchor = bite:_feedingTarget(self:_waterTarget())
-		local contactFrame, contactMouth = bite:GetDeepCatchApproach(anchor, contactTime)
-		direction = contactFrame.LookVector
+		local _, contactMouth, _, approachDirection = bite:GetDeepCatchApproach(anchor, contactTime)
+		direction = approachDirection
 		mouth = contactMouth:Lerp(mouth, 0.6)
 		focus = anchor:Lerp(target, 0.2)
 	end

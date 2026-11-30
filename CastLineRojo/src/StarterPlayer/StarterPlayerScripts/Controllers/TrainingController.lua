@@ -302,7 +302,6 @@ function Controller:KnitStart()
 	end, function(endsAt)
 		local character = player.Character
 		effects:Bonus(character and character:FindFirstChild("HumanoidRootPart"), endsAt)
-		SoundHelper.PlaySound(Constants.SoundRes.GUI_BUTTON_CLICK)
 	end)
 	local function canKeepEntry()
 		return canTrain() and entryPlot ~= nil and getOwnedPlot() == entryPlot

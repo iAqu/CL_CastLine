@@ -1,6 +1,9 @@
+local ContentProvider = game:GetService("ContentProvider")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 local ButtonAnimation = require(script.Parent.ButtonAnimation)
 local Config = require(script.Parent.TrainingConfig)
+local SoundHelper = require(script.Parent.SoundHelper)
 local Theme = require(script.Parent.TrainingBonusTheme)
 
 local BonusView = {}
@@ -54,6 +57,16 @@ function BonusView.new(gui, stopButton, onClaim, onConfirmed)
 	outline.Color = Theme.Accent
 	local countdownTextStroke, countdownTextLimit = drawText(countdown, gui, 20)
 	countdown.Parent = gui.Effects
+	local sounds = ReplicatedStorage:FindFirstChild("Sound")
+	local guiSounds = sounds and sounds:FindFirstChild("Gui")
+	local impactSound = guiSounds and guiSounds:FindFirstChild("TrainingBonusImpact")
+	if impactSound and impactSound:IsA("Sound") then
+		task.spawn(function()
+			ContentProvider:PreloadAsync({ impactSound })
+		end)
+	else
+		impactSound = nil
+	end
 
 	return setmetatable({
 		gui = gui,
@@ -64,6 +77,7 @@ function BonusView.new(gui, stopButton, onClaim, onConfirmed)
 		countdownTextLimit = countdownTextLimit,
 		onClaim = onClaim,
 		onConfirmed = onConfirmed,
+		impactSound = impactSound,
 		random = Random.new(),
 	}, BonusView)
 end
@@ -112,6 +126,9 @@ function BonusView:_showOffer(id)
 	button.Activated:Connect(function()
 		if self.onClaim(id) then
 			self:_playBurst(button)
+			if self.impactSound then
+				SoundHelper.PlaySound(self.impactSound)
+			end
 		end
 	end)
 	button.Parent = self.gui.Effects

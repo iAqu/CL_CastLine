@@ -81,7 +81,11 @@ local ok, err = xpcall(function()
 		frame(owner, landing + 0.01)
 		local effect = assert(bite.showcaseVFX, "Reveal did not create colored outline")
 		local backlight = assert(bite.showcaseBacklight, "Reveal did not create backlight")
-		assert(owner.gui.RevealInfo.Visible and Confetti.findCanvas(owner.gui), "Existing reveal celebration disappeared")
+		local confettiCanvas = assert(Confetti.findCanvas(owner.gui), "Existing reveal celebration disappeared")
+		assert(owner.gui.RevealInfo.Visible and #confettiCanvas:GetChildren() > 0, "Fish name and first confetti batch are out of sync")
+		if storage.VFX.AnimalRoller:FindFirstChild(case[1]) then
+			assert(bite.rarityShowcasePlayed, "The rarity burst missed the reveal frame")
+		end
 		assert(bite.highlight.OutlineColor == Presentation.GetColor(case[1]), "Wrong outline color")
 		local rarityColor = Presentation.GetColor(case[1])
 		local nameGradient = assert(owner.info.name:FindFirstChildOfClass("UIGradient"), "Missing fish name gradient")
@@ -130,11 +134,13 @@ local ok, err = xpcall(function()
 		assert(bite.highlight.OutlineColor == Color3.new(0, 0, 0), "Outline did not recover after 1.2 seconds")
 		frame(owner, landing + 0.01 + Config.ShowcaseVFX.CleanupTime)
 		assert(not bite.showcaseVFX and (not part or not part.Parent), "Expired star anchor survived")
-		assert(not bite.showcaseBacklight and not backlight.anchor.Parent, "Expired backlight survived")
+		assert(bite.showcaseBacklight == backlight and backlight.anchor.Parent, "Backlight ended before the showcase")
 		owner.info.revealedBite, owner.celebratedBite = nil, nil
-		frame(owner, 10)
+		frame(owner, landing + 11)
 		assert(not bite.showcaseVFX and not bite.showcasePending, "Repeated reveal replayed stars")
+		assert(bite.showcaseBacklight == backlight, "Held showcase stopped or rebuilt its backlight")
 		owner:Destroy()
+		assert(not bite.showcaseBacklight and not backlight.anchor.Parent, "Showcase exit leaked its backlight")
 		report.cases += 1
 	end
 	-- 大鱼、多网格鱼、小鱼；按本帧缩放后的真实包围盒发射，发射点不随鱼移动。
@@ -161,13 +167,14 @@ local ok, err = xpcall(function()
 	assert(not bite.showcaseVFX and not bite.showcasePending and not bite.showcaseBacklight and not VFX.ShouldBurst(bite),
 		"Egg received fish effects")
 	owner:Destroy()
-	-- The intro starts the legacy stars later, but its backlight still starts with the name.
+	-- The tutorial uses the lift pose for the first reveal frame, then follows its custom caught pose.
 	owner, bite = create("GreenSeahorse", "Legendary")
 	owner.options = { presentCaught = function() end }
 	camera.CFrame = CFrame.lookAt(target + Vector3.new(4, 10, -40), target + Vector3.yAxis * 8)
 	frame(owner, landing + 0.01)
 	local backlight = assert(bite.showcaseBacklight, "Tutorial name did not start backlight")
-	assert(owner.info.reveal.Visible and not bite.showcaseVFX and backlight.billboard.Enabled, "Wrong tutorial reveal frame")
+	assert(owner.info.reveal.Visible and bite.showcaseVFX and bite.showcaseVFX.followFish and backlight.billboard.Enabled,
+		"Tutorial backlight and stars must start with the fish name")
 	assert(not backlight.billboard.AlwaysOnTop, "Backlight cannot cover the tutorial fish")
 	local center = bite.fish:GetBoundingBox().Position
 	local centerPixel = camera:WorldToViewportPoint(center)
@@ -178,8 +185,39 @@ local ok, err = xpcall(function()
 	assert(backlight.rings[1].frame.Visible and not backlight.rings[2].frame.Visible, "Rings did not start in sequence")
 	frame(owner, landing + 0.22)
 	assert(backlight.rings[1].frame.Visible and backlight.rings[2].frame.Visible, "Second ring did not start")
+	local showcaseCamera = camera.CFrame
+	local bounds, size = bite.fish:GetBoundingBox()
+	camera.CFrame = CFrame.lookAt(bounds.Position - bounds.LookVector * (size.Z * 0.25), bounds.Position, bounds.UpVector)
+	backlight:Update(backlight.startedAt + 0.25)
+	assert(backlight.billboard.Enabled and backlight.rings[1].frame.Visible, "Near-plane clipping hid the backlight")
+	camera.CFrame = showcaseCamera
+	local firstRing, secondRing = backlight.rings[1].frame, backlight.rings[2].frame
+	local instanceCount = #backlight.anchor:GetDescendants()
+	for cycle = 1, 14 do
+		local cycleAt = backlight.startedAt + cycle * 0.72
+		frame(owner, cycleAt + 0.02)
+		assert(firstRing.Visible and secondRing.Visible, "New group did not overlap the previous group")
+		frame(owner, cycleAt + 0.12)
+		assert(firstRing.Visible and not secondRing.Visible, "The first ring did not lead its group")
+		frame(owner, cycleAt + 0.20)
+		assert(firstRing.Visible and secondRing.Visible, "Second ring did not start on a repeated group")
+		frame(owner, cycleAt + 0.65)
+		assert(not firstRing.Visible and secondRing.Visible, "Second ring did not cover the end of the cycle")
+	end
+	assert(#backlight.anchor:GetDescendants() == instanceCount and bite.showcaseBacklight == backlight,
+		"Repeated rings created new instances")
+	near(backlight.rotor.Rotation, ((14 * 0.72 + 0.65) * backlight.speed) % 360)
+	near(backlight.rays[1].BackgroundTransparency, 1 - backlight.opacity)
 	owner:Destroy()
 	assert(not backlight.anchor.Parent and not bite.showcaseBacklight, "Early exit leaked the backlight")
+	owner, bite = create("GreenSeahorse", "Common")
+	frame(owner, landing + 0.01)
+	backlight = assert(bite.showcaseBacklight, "Next catch did not start a backlight")
+	assert(backlight.billboard.Enabled and backlight.rotor.Rotation == 0, "Next catch resumed the previous rotation")
+	bite.fish.Parent = nil
+	bite:_updateShowcaseBacklight(landing + 0.02, "Lifting")
+	assert(not bite.showcaseBacklight and not backlight.anchor.Parent, "Removed fish leaked its backlight")
+	owner:Destroy()
 	owner, bite = create("GreenSeahorse", "Rare", true)
 	frame(owner, bite:GetLiftTiming().duration + 0.01)
 	local effect = assert(bite.showcaseVFX, "Skipping Lifting missed reveal")

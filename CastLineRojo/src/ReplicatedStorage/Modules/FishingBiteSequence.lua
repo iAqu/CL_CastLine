@@ -14,6 +14,7 @@ local WaterEffects = require(script.Parent.FishingWaterEffects)
 local FishAnimationController = require(script.Parent.FishAnimationController)
 local FishShadowAppearance = require(script.Parent.FishShadowAppearance)
 local FishSecondaryMotion = require(script.Parent.FishSecondaryMotion)
+local SeahorsePose = require(script.Parent.SeahorsePose)
 local FishRepositionPath = require(script.Parent.FishRepositionPath)
 local FishDripEffect = require(script.Parent.FishDripEffect)
 local FishingShowcaseBacklight = require(script.Parent.FishingShowcaseBacklight)
@@ -26,6 +27,7 @@ local FishingCatchTrail = require(script.Parent.FishingCatchTrail)
 
 local FishingBiteSequence = {}
 FishingBiteSequence.__index = FishingBiteSequence
+local MAX_SEAHORSE_PITCH = 8
 
 -- A held bite can keep trembling for arbitrarily long input waits.
 function FishingBiteSequence.SampleTutorialHold(elapsed, alreadyBitten)
@@ -381,6 +383,7 @@ local function prepareRound(
 	self.catchScale = if self.fixedSize then self.defaultScale else nil
 	self.baseScale, self.scale = template:GetScale(), self.defaultScale
 	local body = template.PrimaryPart
+	self.uprightSwimmer = not self.isEgg and SeahorsePose.IsUprightSwimmer(template.Name)
 	-- 多部件鱼的 PrimaryPart 可能只覆盖半段鱼身，制作时标定完整体形尺寸。
 	local bodySize = template:GetAttribute("FishBodySize")
 	if typeof(bodySize) ~= "Vector3" or math.min(bodySize.X, bodySize.Y, bodySize.Z) <= 0 then
@@ -676,7 +679,10 @@ function FishingBiteSequence:CanReturn(now, viewport)
 	if self.destroyed or not timeline:CanReturn(now) then
 		return false
 	end
-	if timeline.phase ~= "Caught" or not self:UsesCloseupShowcase() then
+	if not Settings.FishLift.CameraShowcasePullbackEnabled
+		or timeline.phase ~= "Caught"
+		or not self:UsesCloseupShowcase()
+	then
 		return true
 	end
 	local camera = Workspace.CurrentCamera
@@ -729,10 +735,19 @@ function FishingBiteSequence:_scaleAt(phase, elapsed)
 	return defaultScale
 end
 
+local function horizontalUnit(vector, fallback)
+	local flat = vector * Vector3.new(1, 0, 1)
+	return if flat.Magnitude > 0.00001 then flat.Unit else fallback
+end
+
 function FishingBiteSequence:_frameAtMouth(mouth, yaw, pitch)
+	pitch = pitch or 0
+	if self.uprightSwimmer then
+		pitch = math.clamp(pitch, -MAX_SEAHORSE_PITCH, MAX_SEAHORSE_PITCH)
+	end
 	local rotation = CFrame.lookAt(Vector3.zero, -self.spawnDirection)
 		* CFrame.Angles(0, yaw or 0, 0)
-		* CFrame.Angles(math.rad(pitch or 0), 0, 0)
+		* CFrame.Angles(math.rad(pitch), 0, 0)
 	return CFrame.new(mouth - rotation:VectorToWorldSpace(self.mouthOffset * self.scale)) * rotation
 end
 
@@ -918,26 +933,23 @@ function FishingBiteSequence:_repositionPose(index, elapsed, target, cameraPosit
 		position += route.firstOffset:Lerp(route.lastOffset, smooth(u))
 		direction += (route.lastOffset - route.firstOffset) * (6 * u * (1 - u) / path.length)
 	end
+	if self.uprightSwimmer then
+		local horizontalDirection = horizontalUnit(direction, -self.spawnDirection)
+		local entryPitch = math.asin(route.first.LookVector.Y) * (1 - smooth(u))
+		return CFrame.lookAt(position, position + horizontalDirection) * CFrame.Angles(entryPitch, 0, 0), weight
+	end
 	return CFrame.lookAt(position, position + direction), weight
 end
 
-local function horizontalUnit(vector, fallback)
-	local flat = vector * Vector3.new(1, 0, 1)
-	return if flat.Magnitude > 0.00001 then flat.Unit else fallback
-end
-
-local function showcaseTurnChord()
+local function showcaseAngle(axis)
 	local showcase = Settings.Motion.Secondary.Showcase
-	local maxTurn = 0
-	for axis = 1, 3 do
-		maxTurn += math.max(math.abs(showcase.IdleAngles[axis]), math.abs(showcase.BurstAngles[axis]))
-	end
-	return 2 * math.sin(math.rad(maxTurn) * 0.5)
+	return math.rad(math.max(math.abs(showcase.IdleAngles[axis]), math.abs(showcase.BurstAngles[axis])))
 end
 
 function FishingBiteSequence:GetShowcaseRadius()
 	-- 绕鱼嘴转动会带动主部件中心位移，给整段展示预留固定空间。
-	local mouthSwing = self.mouthOffset.Magnitude * showcaseTurnChord()
+	local halfTurn = (showcaseAngle(1) + showcaseAngle(2) + showcaseAngle(3)) * 0.5
+	local mouthSwing = 2 * self.mouthOffset.Magnitude * math.sin(halfTurn)
 	return (self.presentationRadius + mouthSwing) * (self.catchScale or self.defaultScale or 1)
 end
 
@@ -945,7 +957,14 @@ function FishingBiteSequence:UsesCloseupShowcase()
 	return not self.isEgg and not (self.owner.options and self.owner.options.presentCaught)
 end
 
+local function rotationTravel(first, second, angle)
+	local sine = math.sin(angle)
+	local loss = 1 - math.cos(angle)
+	return first * loss + second * sine, second * loss + first * sine
+end
+
 function FishingBiteSequence:GetShowcaseDistances(viewport)
+	local settings = Settings.FishLift
 	local bounds = self.presentationBounds
 	local low, high = bounds.minimum, bounds.maximum
 	local halfX, halfY, halfZ = (high.X - low.X) * 0.5, (high.Y - low.Y) * 0.5, (high.Z - low.Z) * 0.5
@@ -954,18 +973,33 @@ function FishingBiteSequence:GetShowcaseDistances(viewport)
 	local reachZ = math.max(math.abs(low.Z), math.abs(high.Z))
 	local boxRadius = math.sqrt(reachX ^ 2 + reachY ^ 2 + reachZ ^ 2)
 	local rigPadding = math.max(0, self.presentationRadius - boxRadius)
-	local swayPadding = (self.presentationRadius + self.mouthOffset.Magnitude) * showcaseTurnChord()
+	local mouth = self.mouthOffset
+	local pivotX = math.max(math.abs(low.X - mouth.X), math.abs(high.X - mouth.X)) + rigPadding
+	local pivotY = math.max(math.abs(low.Y - mouth.Y), math.abs(high.Y - mouth.Y)) + rigPadding
+	local pivotZ = math.max(math.abs(low.Z - mouth.Z), math.abs(high.Z - mouth.Z)) + rigPadding
+	-- CFrame.Angles 依次将局部点绕 Z、Y、X 转动。按轴保留摆幅，避免用鱼的全长撑大每条边。
+	local rollX, rollY = rotationTravel(pivotX, pivotY, showcaseAngle(3))
+	local yawX, yawZ = rotationTravel(pivotX + rollX, pivotZ, showcaseAngle(2))
+	local pitchY, pitchZ = rotationTravel(pivotY + rollY, pivotZ + yawZ, showcaseAngle(1))
 	local scale = self.catchScale or self.defaultScale or 1
-	local padding = (rigPadding + swayPadding) * scale + Settings.ShowcasePadding
-	-- 竖直展示时，正面与侧面朝向互换鱼身局部的横向和纵深。
+	local padX = rigPadding + rollX + yawX
+	local padY = rigPadding + rollY + pitchY
+	local padZ = rigPadding + yawZ + pitchZ
 	local front = self.fishConfig and self.fishConfig.DisplayFacing == "Front"
-	local width = (if front then halfX else halfY) * scale + padding
-	local height = halfZ * scale + padding
-	local depth = (if front then halfY else halfX) * scale + padding
+	local extentX, extentY, extentZ = halfX + padX, halfY + padY, halfZ + padZ
+	local bodyHeight = if self.uprightSwimmer then extentY else extentZ
+	local bodyLength = if self.uprightSwimmer then extentZ else extentY
+	local depth = (if front then bodyLength else extentX) * scale
+	local near = math.max(settings.CameraShowcaseNearDistance, depth + Settings.ShowcasePadding)
+	if not settings.CameraShowcasePullbackEnabled then
+		return near, near
+	end
+	local padding = settings.CameraShowcaseEdgePadding
+	local width = (if front then extentX else bodyLength) * scale + padding
+	local height = bodyHeight * scale + padding
 	local aspect = math.max(viewport.X, 1) / math.max(viewport.Y, 1)
 	local tangent = math.tan(math.rad(Settings.ShowcaseFov * 0.5))
-	local near = math.max(Settings.FishLift.CameraShowcaseNearDistance, depth)
-	local required = depth + math.max(width / (tangent * aspect), height / tangent)
+	local required = depth + padding + math.max(width / (tangent * aspect), height / tangent)
 	local far = if required > near + 1e-6 then required else near
 	return near, far
 end
@@ -1005,7 +1039,8 @@ function FishingBiteSequence:_struggleFrame(elapsed, target)
 		local radius = self.motion.orbitRadius or Settings.Struggle.Radius
 		local struggleOffset = (radial * distance + side * lateral + Vector3.yAxis * depth) * radius
 		local mouth = initialMouth:Lerp(target + struggleOffset, blend)
-		local facing = CFrame.lookAt(Vector3.zero, -radial + side * yaw + Vector3.yAxis * pitch)
+		local heading = -radial + side * yaw
+		local facing = CFrame.lookAt(Vector3.zero, if self.uprightSwimmer then heading else heading + Vector3.yAxis * pitch)
 		local rotation = initial.Rotation:Lerp(facing, blend)
 		return CFrame.new(mouth - rotation:VectorToWorldSpace(mouthOffset)) * rotation
 	end
@@ -1043,13 +1078,17 @@ function FishingBiteSequence:_liftFrame(elapsed, target)
 	local initial = self.liftInitial
 	local horizontal = initial.Position * Vector3.new(1, 0, 1) * (1 - sample.rise)
 	local position = target + horizontal + Vector3.yAxis * sample.height
-	local upright = LiftMotion.UprightRotation(self.owner.forward, self.fishConfig and self.fishConfig.DisplayFacing)
+	local upright = LiftMotion.UprightRotation(
+		self.owner.forward, self.fishConfig and self.fishConfig.DisplayFacing, self.uprightSwimmer
+	)
 	local riseEnd, exitAt = self.liftPlan.timing.riseEnd, self.liftPlan.exitAt
 	-- 立即出水时也先承接挣扎的切线朝向，再进入翻身。
 	local uprightAt = if exitAt > 0 then exitAt else riseEnd * 0.2
 	local rotation = if elapsed < uprightAt
 		then initial.Rotation:Lerp(upright, smooth(elapsed / uprightAt))
-		else LiftMotion.RiseRotation(upright, (elapsed - uprightAt) / (riseEnd - uprightAt), Settings.LiftSpinTurns)
+		else LiftMotion.RiseRotation(
+			upright, (elapsed - uprightAt) / (riseEnd - uprightAt), Settings.LiftSpinTurns, self.uprightSwimmer
+		)
 	return CFrame.new(position) * rotation
 end
 
@@ -1133,8 +1172,10 @@ function FishingBiteSequence:GetDeepCatchApproach(target, time)
 	local offset = outward * (distance * remaining) + side * lateral + Vector3.yAxis * vertical
 	local mouth = contact + offset
 	local direction = if offset.Magnitude > 0.00001 then -offset.Unit else -outward
-	local rotation = CFrame.lookAt(Vector3.zero, direction)
-	return CFrame.new(mouth - rotation:VectorToWorldSpace(mouthOffset)) * rotation, mouth, contact
+	-- The chase camera still looks along the actual climb, including its vertical component.
+	local heading = if self.uprightSwimmer then horizontalUnit(direction, -self.spawnDirection) else direction
+	local rotation = CFrame.lookAt(Vector3.zero, heading)
+	return CFrame.new(mouth - rotation:VectorToWorldSpace(mouthOffset)) * rotation, mouth, contact, direction
 end
 
 function FishingBiteSequence:_deepCatchPose(phase, elapsed, target)
@@ -1154,8 +1195,11 @@ function FishingBiteSequence:_deepCatchPose(phase, elapsed, target)
 		local depth = (drop * (2 - drop)) * (1 - smooth(rebound))
 		local recoil = math.sin(math.pi * rebound) * settings.BiteRecoilFraction
 		local offset = -Vector3.yAxis * self.biteDepth * depth + self.spawnDirection * self.biteDepth * recoil
-		local rotation = frame.Rotation
-			* CFrame.Angles(-math.rad(Settings.BiteTilt) * (depth * 0.6 - recoil), 0, 0)
+		local pitch = -Settings.BiteTilt * (depth * 0.6 - recoil)
+		if self.uprightSwimmer then
+			pitch = math.clamp(pitch, -MAX_SEAHORSE_PITCH, MAX_SEAHORSE_PITCH)
+		end
+		local rotation = frame.Rotation * CFrame.Angles(math.rad(pitch), 0, 0)
 		frame = CFrame.new(mouth + offset - rotation:VectorToWorldSpace(self.mouthOffset * self.scale)) * rotation
 		baitPosition, contact = target + offset, contact + offset
 	end
@@ -1357,10 +1401,12 @@ end
 
 function FishingBiteSequence:_updateRarityVFX(phase, now)
 	local stage
-	if phase == "Caught" then
+	local reveal = if self.isEgg then phase == "Caught"
+		else self.showcasePending and (phase == "Lifting" or phase == "Caught")
+	if reveal or phase == "Caught" then
 		-- 跨过出水阶段时不补播；两个阶段各自只消费一次。
 		self.rarityExitPlayed = true
-		if not self.rarityShowcasePlayed then
+		if reveal and not self.rarityShowcasePlayed then
 			self.rarityShowcasePlayed = true
 			stage = "Showcase"
 		end
@@ -1553,12 +1599,9 @@ function FishingBiteSequence:Present(cameraPosition, caughtBodyFrame)
 		MutationVisualUtil.Apply(self.fish, self.mutationId, self.template.Name)
 	end
 	self:_updateRarityVFX(pose.phase, pose.now)
-	-- 和鱼名同帧出现。教学捕获的旧描边和星星仍等待教学镜头的鱼体姿态。
 	self:_updateShowcaseBacklight(pose.now, pose.phase)
 	local customCatch = self.owner.options and self.owner.options.presentCaught
-	if caughtBodyFrame or not customCatch then
-		self:_updateShowcaseVFX(pose.now, caughtBodyFrame ~= nil)
-	end
+	self:_updateShowcaseVFX(pose.now, caughtBodyFrame ~= nil or customCatch ~= nil)
 	-- 在鱼的本帧缩放、姿态与位置落定后发射，避免甩尾水珠从旧位置出现。
 	if not self.isEgg and pose.phase == "Caught" and not self.drip then
 		self.drip = FishDripEffect.new(self.fish)

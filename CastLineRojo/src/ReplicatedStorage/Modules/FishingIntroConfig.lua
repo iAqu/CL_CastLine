@@ -3,8 +3,8 @@ return {
 	Version = 1,
 	StarterFishId = "Fish_101",
 	RewardUidPrefix = "FishingIntro_",
-	SuccessHold = 2.6,
-	RaiseFishTime = 0.55,
+	SuccessHold = 1.4,
+	RaiseFishTime = 0.25,
 	Instructions = {
 		Cast = { Action = "CAST", Color = { 0, 200, 255 } },
 		Waiting = { Text = "WAIT FOR A STRONG BITE", Color = { 255, 200, 0 } },

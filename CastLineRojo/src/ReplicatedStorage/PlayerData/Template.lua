@@ -111,6 +111,7 @@ local Template = {
     Wins = 300,
     OwnedRods = { [FishingConfig.DefaultRodId] = true },
     EquippedRodId = FishingConfig.DefaultRodId,
+    FishingStrengthLimit = 0,
     OwnedBaits = { Bait_101 = true },
     EquippedBaitId = "Bait_101",
     Rebirths = 0,

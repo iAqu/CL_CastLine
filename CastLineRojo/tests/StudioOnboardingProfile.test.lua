@@ -7,6 +7,7 @@ local function readModule(path, environment)
 end
 
 local onboarding = readModule("ReplicatedStorage/Modules/FishingOnboarding")
+local depth = readModule("ReplicatedStorage/Modules/FishingDepth")
 local intro = readModule("ReplicatedStorage/Modules/FishingIntroConfig")
 local trainingProgress = readModule("ReplicatedStorage/Modules/TrainingProgress")
 local starterUid = intro.RewardUidPrefix .. tostring(intro.Version)
@@ -88,6 +89,7 @@ local function loadProfile(isStudio, placeId, testArgs, forceMock, loadCount, in
 			PlayerData = { Template = { Settings = {} } },
 			Modules = {
 				FishingOnboarding = onboarding,
+				FishingDepth = depth,
 				FishingIntroConfig = intro,
 				FishingProgression = { Ensure = noop },
 				RodInventory = { Reconcile = noop, GetEquippedId = function(saved) return saved.EquippedRodId end },
@@ -134,15 +136,24 @@ local function loadProfile(isStudio, placeId, testArgs, forceMock, loadCount, in
 	assert(service:IsStudioOnboardingTest() == (isStudio and placeId == devPlace and testArgs == args), "Unexpected mode")
 	assert(service:IsUsingMockProfiles() == (loadedFrom == "mock"), "Mock flag must match the actual store")
 	assert(service:GetProfile(player) == profile, "The loaded profile must be available to gameplay services")
-	return loadedFrom, attributes[onboarding.StageAttribute], attributes[onboarding.FishAttribute], data
+	return loadedFrom, attributes[onboarding.StageAttribute], attributes[onboarding.FishAttribute], data,
+		attributes[depth.StrengthLimitAttribute]
 end
 
 loadProfile(true, devPlace, nil, false, 2, nil, nil, "timeout")
 loadProfile(true, devPlace, nil, false, 2, nil, nil, "leave")
 
-local source, stage, target, data = loadProfile(true, devPlace, args)
+local source, stage, target, data, strengthLimit = loadProfile(true, devPlace, args)
 assert(source == "mock" and stage == "FirstCatch" and target == nil)
 assert(next(data.Items) == nil and data.FishingOnboarding.Version == 2, "A clean test must fish for its first item")
+assert(data.FishingStrengthLimit == 0 and strengthLimit == 0, "Missing preferences load as automatic maximum")
+for _, savedLimit in { 176, -1, 20.5, math.huge, "176" } do
+	local _, _, _, saved, replicated = loadProfile(false, devPlace, nil, false, 2, nil, {
+		FishingStrengthLimit = savedLimit,
+	})
+	local expected = if savedLimit == 176 then 176 else 0
+	assert(saved.FishingStrengthLimit == expected and replicated == expected)
+end
 source, stage = loadProfile(true, devPlace, args, false, 2, "Train")
 assert(source == "mock" and stage == "Train", "Reloads in the same test retain existing progress")
 source, stage = loadProfile(true, devPlace, nil, true)

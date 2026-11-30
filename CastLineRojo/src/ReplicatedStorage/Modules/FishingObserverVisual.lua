@@ -13,6 +13,7 @@ local ObserverState = require(Modules.FishingObserverState)
 local RarityVFX = require(Modules.FishingRarityVFX)
 local ShowcaseVFX = require(Modules.FishingShowcaseVFX)
 local ItemStatUtil = require(Modules.ItemStatUtil)
+local SeahorsePose = require(Modules.SeahorsePose)
 local MutationVisualUtil = require(Modules.MutationVisualUtil)
 local ProjectileMath = require(Modules.FishingProjectileMath)
 local RigUtil = require(Modules.FishingRigUtil)
@@ -269,6 +270,7 @@ function FishingObserverVisual:_makeCatch(state, config, template)
 	end
 	self.fish = model
 	self.catchTrail = trail
+	self.uprightSwimmer = not isEgg and SeahorsePose.IsUprightSwimmer(template.Name)
 	self.bodyToPivot = model.PrimaryPart.CFrame:ToObjectSpace(model:GetPivot())
 	local center = (bounds.minimum + bounds.maximum) * 0.5
 	self.belly = Vector3.new(center.X, bounds.minimum.Y, center.Z) * scale
@@ -305,7 +307,7 @@ function FishingObserverVisual:_fishCatchPose(target, elapsed, config)
 		local oldApexTime = oldArc.Duration * math.clamp(initialSpeed / (initialSpeed - finalSpeed), 0, 1)
 		local distance = ((goal - target) * Vector3.new(1, 0, 1)).Magnitude
 		self.catchGoal = goal
-		self.catchUpright = FishingLiftMotion.UprightRotation(self.forward, config.DisplayFacing)
+		self.catchUpright = FishingLiftMotion.UprightRotation(self.forward, config.DisplayFacing, self.uprightSwimmer)
 		self.catchMotion = FishingLiftMotion.NewObserver(
 			FISH_FLIGHT, target.Y, goal.Y, distance, self.diameter, oldArc:PositionAt(oldApexTime).Y
 		)
@@ -320,7 +322,9 @@ function FishingObserverVisual:_fishCatchPose(target, elapsed, config)
 	end
 	local position = target:Lerp(self.catchGoal, progress)
 	local rotation = if elapsed < FISH_FLIGHT.RiseTime
-		then FishingLiftMotion.RiseRotation(self.catchUpright, elapsed / FISH_FLIGHT.RiseTime, Config.Bite.LiftSpinTurns)
+		then FishingLiftMotion.RiseRotation(
+			self.catchUpright, elapsed / FISH_FLIGHT.RiseTime, Config.Bite.LiftSpinTurns, self.uprightSwimmer
+		)
 		else self.catchUpright:Lerp(carryRotation, turn)
 	return Vector3.new(position.X, height, position.Z), rotation
 end

@@ -222,14 +222,17 @@ assert(join.client:JoinEvent(join.player, slot).code == "FishingBusy", "Protect 
 join.introActive = false
 assert(teleports == 0, "Rejected joins must leave the player in place")
 assert(join.client:Begin(join.player).code == "OutsideFishingSpot", "Regular entry still requires the trigger")
+join.profile.Data.FishingStrengthLimit = 8
 local joined = join.client:JoinEvent(join.player, slot)
 assert(
 	joined.ok and joined.eventFish.SlotId == slot and joined.baitId == "Bait_101",
 	"Join opens standard bait selection for the requested event"
 )
+assert(joined.maxDepth == 8, "Joining an event from its banner uses the saved strength")
 assert(not join.client:JoinEvent(join.player, slot).ok and teleports == 1, "Do not teleport twice during one session")
 join.now = join.eventWindow.EndsAt
-assert(join.client:Cast(join.player, joined.token).ok, "Honor a session started before the deadline")
+local joinedCast = join.client:Cast(join.player, joined.token)
+assert(joinedCast.ok and joinedCast.depth == 8, "Honor the event session and saved depth after the deadline")
 join.client:Cancel(join.player, joined.token)
 assert(
 	join.client:JoinEvent(join.player, slot).code == "EventExpired" and teleports == 1,

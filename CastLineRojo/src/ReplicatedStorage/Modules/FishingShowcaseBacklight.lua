@@ -6,8 +6,7 @@ local Backlight = {}
 Backlight.__index = Backlight
 
 local OPEN_TIME = 0.25
-local DURATION = 2
-local FADE_TIME = 0.35
+local RING_PERIOD = 0.72
 local RING_INTERVAL = 0.18
 local RING_DURATION = 0.62
 local RING_RARITY = RarityConfig.Get("Legendary").Index
@@ -70,29 +69,34 @@ local function addRing(parent, color)
 	return { frame = ring, stroke = stroke }
 end
 
-local function projectBounds(camera, fish)
+local function projectBounds(camera, fish, shortSide)
 	local box, size = fish:GetBoundingBox()
+	local cameraFrame = camera.CFrame
+	local fromCamera = box.Position - cameraFrame.Position
+	local centerDepth = fromCamera:Dot(cameraFrame.LookVector)
+	if centerDepth <= 0.1 then
+		return nil
+	end
 	local half = size * 0.5
 	local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
 	local farDepth = 0
+	local intersectsNearPlane = false
 	for _, x in { -half.X, half.X } do
 		for _, y in { -half.Y, half.Y } do
 			for _, z in { -half.Z, half.Z } do
 				local point = camera:WorldToViewportPoint(box:PointToWorldSpace(Vector3.new(x, y, z)))
-				if point.Z <= 0 then
-					return nil
-				end
-				minX, minY = math.min(minX, point.X), math.min(minY, point.Y)
-				maxX, maxY = math.max(maxX, point.X), math.max(maxY, point.Y)
 				farDepth = math.max(farDepth, point.Z)
+				if point.Z <= 0.1 then
+					intersectsNearPlane = true
+				else
+					minX, minY = math.min(minX, point.X), math.min(minY, point.Y)
+					maxX, maxY = math.max(maxX, point.X), math.max(maxY, point.Y)
+				end
 			end
 		end
 	end
 
 	-- Moving along this ray preserves the screen center while putting the whole fish in front.
-	local cameraFrame = camera.CFrame
-	local fromCamera = box.Position - cameraFrame.Position
-	local centerDepth = fromCamera:Dot(cameraFrame.LookVector)
 	local anchorPosition = cameraFrame.Position + fromCamera * ((farDepth + 0.1) / centerDepth)
 	local anchorPixel = camera:WorldToViewportPoint(anchorPosition)
 	local unitPixel = camera:WorldToViewportPoint(anchorPosition + cameraFrame.RightVector)
@@ -100,7 +104,8 @@ local function projectBounds(camera, fish)
 	if pixelsPerStud <= 0 then
 		return nil
 	end
-	return anchorPosition, math.max(maxX - minX, maxY - minY), pixelsPerStud
+	local fishPixels = if intersectsNearPlane then shortSide else math.max(maxX - minX, maxY - minY)
+	return anchorPosition, fishPixels, pixelsPerStud
 end
 
 function Backlight.new(bite, now)
@@ -157,7 +162,7 @@ end
 
 function Backlight:Update(now)
 	local age = math.max(0, now - self.startedAt)
-	if age >= DURATION or not self.fish.Parent or not self.anchor.Parent then
+	if not self.fish.Parent or not self.anchor.Parent then
 		self:Destroy()
 		return false
 	end
@@ -167,13 +172,13 @@ function Backlight:Update(now)
 		self.billboard.Enabled = false
 		return true
 	end
-	local anchorPosition, fishPixels, pixelsPerStud = projectBounds(camera, self.fish)
+	local shortSide = math.min(viewport.X, viewport.Y)
+	local anchorPosition, fishPixels, pixelsPerStud = projectBounds(camera, self.fish, shortSide)
 	if not anchorPosition then
 		self.billboard.Enabled = false
 		return true
 	end
 
-	local shortSide = math.min(viewport.X, viewport.Y)
 	local rayDiameter = math.clamp(
 		fishPixels * self.sizeRatio,
 		shortSide * MIN_RAY_VIEWPORT_FRACTION,
@@ -181,8 +186,7 @@ function Backlight:Update(now)
 	)
 	local diameter = rayDiameter / pixelsPerStud
 	local opening = easeOut(math.min(age / OPEN_TIME, 1))
-	local fade = math.clamp((DURATION - age) / FADE_TIME, 0, 1)
-	local opacity = self.opacity * (0.44 + 0.56 * opening) * fade
+	local opacity = self.opacity * (0.44 + 0.56 * opening)
 	self.anchor.Position = anchorPosition
 	self.billboard.Size = UDim2.fromScale(diameter, diameter)
 	self.billboard.Enabled = true
@@ -195,8 +199,9 @@ function Backlight:Update(now)
 	-- The rings keep their own screen size when the rays grow to fill more of the view.
 	local ringScale = math.min(fishPixels * self.ringSizeRatio, shortSide * MAX_RING_VIEWPORT_FRACTION) / rayDiameter
 	for index, ring in self.rings do
-		local progress = (age - (index - 1) * RING_INTERVAL) / RING_DURATION
-		ring.frame.Visible = progress >= 0 and progress < 1
+		local ringAge = age - (index - 1) * RING_INTERVAL
+		local progress = (ringAge % RING_PERIOD) / RING_DURATION
+		ring.frame.Visible = ringAge >= 0 and progress < 1
 		if ring.frame.Visible then
 			local scale = (0.65 + 0.65 * easeOut(progress)) * ringScale
 			ring.frame.Size = UDim2.fromScale(scale, scale)

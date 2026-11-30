@@ -252,6 +252,8 @@ local function run(template, maximum, fps, borderline)
 end
 
 task.spawn(function()
+	local pullbackEnabled = Config.Bite.FishLift.CameraShowcasePullbackEnabled
+	Config.Bite.FishLift.CameraShowcasePullbackEnabled = true
 	local ok, err = xpcall(function()
 		local smallest, longest, widest
 		for _, model in ipairs(storage.Models.Fish:GetChildren()) do
@@ -282,6 +284,7 @@ task.spawn(function()
 			end
 		end
 	end, debug.traceback)
+	Config.Bite.FishLift.CameraShowcasePullbackEnabled = pullbackEnabled
 	cleanup()
 	camera.CFrame, camera.Focus, camera.FieldOfView, camera.CameraType = saved[1], saved[2], saved[3], saved[4]
 	job.passed, job.done = ok, true

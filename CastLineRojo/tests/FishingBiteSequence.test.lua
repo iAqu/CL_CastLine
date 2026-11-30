@@ -100,7 +100,7 @@ do
 			showcaseHold = settings.ShowcaseHold,
 			CanReturn = function(timeline, now) return now >= timeline.startedAt + timeline.showcaseHold end,
 		},
-		mouthOffset = { Magnitude = 0 },
+		mouthOffset = { X = 0, Y = 0, Z = 0, Magnitude = 0 },
 		catchScale = 2.5,
 		presentationRadius = math.sqrt(12),
 		presentationBounds = {
@@ -108,18 +108,20 @@ do
 			maximum = { X = 2, Y = 2, Z = 2 },
 		},
 	}, Bite)
+	local pullbackEnabled = settings.FishLift.CameraShowcasePullbackEnabled
+	settings.FishLift.CameraShowcasePullbackEnabled = true
 	local _, reference = sequence:GetShowcaseDistances(wide)
-	local margin = settings.ShowcasePadding * (1 + 1 / math.tan(math.rad(settings.ShowcaseFov * 0.5)))
-	local threshold = sequence.catchScale * (14 - margin) / (reference - margin)
+	local margin = settings.FishLift.CameraShowcaseEdgePadding * (1 + 1 / math.tan(math.rad(settings.ShowcaseFov * 0.5)))
+	local threshold = sequence.catchScale * (10 - margin) / (reference - margin)
 	sequence.catchScale = threshold
 	local near, far = sequence:GetShowcaseDistances(wide)
-	assert(near == 14 and far == near, "A fish exactly inside the closeup must not trigger a pullback")
+	assert(near == 10 and far == near, "A fish exactly inside the closeup must not trigger a pullback")
 	assert(not sequence:CanReturn(holdAt - 0.01, wide) and sequence:CanReturn(holdAt, wide),
 		"A fish that fits must unlock when the closeup ends")
 
 	sequence.catchScale = threshold * 1.01
 	near, far = sequence:GetShowcaseDistances(narrow)
-	assert(near == 14 and far > near, "Fish capture scale did not affect showcase fit")
+	assert(near == 10 and far > near, "Fish capture scale did not affect showcase fit")
 	assert(not sequence:CanReturn(holdAt, narrow) and not sequence:CanReturn(doneAt - 0.01, narrow),
 		"A fish that needs pullback must wait for the full reveal")
 	assert(sequence:CanReturn(doneAt, narrow), "The completed reveal must unlock continue")
@@ -127,7 +129,14 @@ do
 	sequence.catchScale = 10
 	near, far = sequence:GetShowcaseDistances(wide)
 	local portraitNear, portraitFar = sequence:GetShowcaseDistances(portrait)
-	assert(near > 14 and near == portraitNear and portraitFar > far, "Large fish safety or viewport fit failed")
+	assert(near > 10 and near == portraitNear and portraitFar > far, "Large fish safety or viewport fit failed")
+
+	settings.FishLift.CameraShowcasePullbackEnabled = pullbackEnabled
+	assert(not pullbackEnabled, "Capture closeups must default to holding the near camera")
+	local safetyNear, disabledFar = sequence:GetShowcaseDistances(wide)
+	assert(safetyNear == near and disabledFar == safetyNear, "Disabled pullback must keep near-camera depth protection")
+	assert(not sequence:CanReturn(holdAt - 0.01, wide) and sequence:CanReturn(holdAt, wide),
+		"An oversized fish must unlock after the hold when pullback is disabled")
 
 	sequence.owner.options.presentCaught = function() end
 	assert(sequence:CanReturn(holdAt, wide), "Dedicated tutorial showcase must keep its previous hold")
@@ -1021,9 +1030,11 @@ do
 	assert(#events == 1 and events[1][5] == "Exit", "Surface burst must happen once")
 	assert(events[1][3] == "Mythic" and events[1][4] == 24, "Use fish rarity and actual diameter")
 	sequence.scale = 3
+	sequence.showcasePending = true
+	sequence:_updateRarityVFX("Lifting", 2)
 	sequence:_updateRarityVFX("Caught", 2)
-	sequence:_updateRarityVFX("Caught", 2)
-	assert(#events == 2 and events[2][5] == "Showcase" and events[2][4] == 36)
+	assert(#events == 2 and events[2][5] == "Showcase" and events[2][4] == 36,
+		"Showcase burst must run at the reveal during Lifting and not replay on Caught")
 	assert(updates[#updates][3] == 36, "Update active VFX during fish scaling")
 	sequence:_updateRarityVFX("Caught", 11)
 	assert(#sequence.rarityEffects == 0 and #events == 2, "Expired effects must not replay")

@@ -103,6 +103,7 @@ local motion = assert(load(
 			PlotPlacementUtil = { CAPACITY = 10 },
 			FishingAssets = { GetFish = function(name) return templates[name] end },
 			ItemStatUtil = stats,
+			SeahorsePose = { IsUprightSwimmer = function() return false end },
 			PlotWorkspaceUtil = plotWorkspace,
 		} },
 		Vector3 = vector,

@@ -15,6 +15,8 @@ local function center(view, worldPoint)
 	return Vector2.new(point.X / (halfHeight * view.ViewportSize.X / view.ViewportSize.Y), point.Y / halfHeight)
 end
 
+local pullbackEnabled = Config.Bite.FishLift.CameraShowcasePullbackEnabled
+Config.Bite.FishLift.CameraShowcasePullbackEnabled = true
 local ok, result = xpcall(function()
 	local settings = Config.DeepCatch
 	local settingsStruggle = Config.Camera.Struggle
@@ -386,6 +388,7 @@ local ok, result = xpcall(function()
 		radiusError = maxRadiusError, contactError = maxContactError, whaleSamples = whaleSamples,
 		maxWhaleEdge = maxWhaleEdge, maxUnframedWhaleEdge = maxUnframedWhaleEdge }
 end, debug.traceback)
+Config.Bite.FishLift.CameraShowcasePullbackEnabled = pullbackEnabled
 if active then
 	active:Destroy()
 end

@@ -85,6 +85,7 @@ function FishingRarityVFX.Play(owner, now, position, rarity, diameter, stage, us
 		particles = {},
 		emissions = {},
 	}, FishingRarityVFX)
+	local firstEmissionAt = math.huge
 	for _, descendant in ipairs(model:GetDescendants()) do
 		if descendant:IsA("BasePart") then
 			descendant.Anchored, descendant.CanCollide = true, false
@@ -107,9 +108,17 @@ function FishingRarityVFX.Play(owner, now, position, rarity, diameter, stage, us
 				local count = descendant:GetAttribute("EmitCount") or 1
 				count = if exit then math.max(1, math.floor(count * Settings.ExitCountScale + 0.5)) else count
 				table.insert(self.emissions, { emitter = descendant, at = at, endsAt = endsAt, count = count })
+				firstEmissionAt = math.min(firstEmissionAt, at)
 				self.expiresAt = math.max(self.expiresAt, endsAt + descendant.Lifetime.Max + Settings.CleanupPadding)
 			end
 		end
+	end
+	if useBacklightRings and firstEmissionAt > now and firstEmissionAt < math.huge then
+		for _, burst in self.emissions do
+			burst.at = now + (burst.at - firstEmissionAt)
+			burst.endsAt = now + (burst.endsAt - firstEmissionAt)
+		end
+		self.expiresAt = now + (self.expiresAt - firstEmissionAt)
 	end
 	model.Parent = owner.folder
 	self:Update(now, position, diameter)

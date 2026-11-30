@@ -6,13 +6,17 @@ local function smooth(progress)
 	return t * t * (3 - 2 * t)
 end
 
-function Motion.UprightRotation(forward, displayFacing)
-	local up = if displayFacing == "Front" then -forward else forward:Cross(Vector3.yAxis)
-	return CFrame.lookAt(Vector3.zero, Vector3.yAxis, up)
+function Motion.UprightRotation(forward, displayFacing, uprightSwimmer)
+	local facing = if displayFacing == "Front" then -forward else forward:Cross(Vector3.yAxis)
+	if uprightSwimmer then
+		return CFrame.lookAt(Vector3.zero, facing)
+	end
+	return CFrame.lookAt(Vector3.zero, Vector3.yAxis, facing)
 end
 
-function Motion.RiseRotation(upright, progress, spinTurns)
-	return upright * CFrame.Angles(0, 0, math.pi * 2 * spinTurns * smooth(progress))
+function Motion.RiseRotation(upright, progress, spinTurns, uprightSwimmer)
+	local angle = math.pi * 2 * spinTurns * smooth(progress)
+	return upright * (if uprightSwimmer then CFrame.Angles(0, angle, 0) else CFrame.Angles(0, 0, angle))
 end
 
 function Motion.Timing(settings, isEgg)

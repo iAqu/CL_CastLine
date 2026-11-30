@@ -133,7 +133,6 @@ function FishingChanceReveal:_burst(color, strength, strong)
 	self.burstDuration = if strong then 0.86 + 0.22 * strength else 0.52
 	self.burstIntensity = if strong then 0.7 + strength * 0.3 else 0.25 + strength
 	self.confettiOptions = {
-		startDelay = if strong then 0.46 + 0.12 * strength else 0.3,
 		zIndex = effects.ZIndex - 1,
 	}
 end

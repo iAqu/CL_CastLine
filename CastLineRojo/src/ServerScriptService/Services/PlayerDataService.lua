@@ -14,6 +14,7 @@ local PlotPlacementUtil = require(ReplicatedStorage.Modules.PlotPlacementUtil)
 local BaitInventory = require(ReplicatedStorage.Modules.BaitInventory)
 local RodInventory = require(ReplicatedStorage.Modules.RodInventory)
 local FishingOnboarding = require(ReplicatedStorage.Modules.FishingOnboarding)
+local FishingDepth = require(ReplicatedStorage.Modules.FishingDepth)
 
 local DATA_BASE_NAME = "RELEASE_230724"
 local ProfileStore = ProfileService.GetProfileStore(DATA_BASE_NAME, Template)
@@ -805,6 +806,7 @@ function PlayerDataService:LoadProfile(player: Player)
         profile.Data.Wins = 0
     end
     profile:Reconcile()
+    profile.Data.FishingStrengthLimit = FishingDepth.NormalizeStrengthLimit(profile.Data.FishingStrengthLimit)
     require(ReplicatedStorage.Modules.FishingProgression).Ensure(profile.Data, profile.MetaData.SessionLoadCount > 1)
     RodInventory.Reconcile(profile.Data)
     player:SetAttribute("EquippedBaitId", BaitInventory.Reconcile(profile.Data))
@@ -858,6 +860,7 @@ function PlayerDataService:LoadProfile(player: Player)
 	Knit.GetService("OnboardingAnalyticsService"):Initialize(player, profile)
 	self:CreateLeaderstats(player)
 	player:SetAttribute("EquippedRodId", profile.Data.EquippedRodId)
+	player:SetAttribute(FishingDepth.StrengthLimitAttribute, profile.Data.FishingStrengthLimit)
 	FishingOnboarding.Publish(player, profile.Data)
 	local offline = PlotFishIncome.PrepareOffline(profile.Data, os.time())
 	player:SetAttribute("PlotOfflineAwaySeconds", offline.away)

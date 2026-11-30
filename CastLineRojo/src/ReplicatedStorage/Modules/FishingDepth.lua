@@ -2,6 +2,7 @@ local Depth = {}
 
 Depth.Margin = 8
 Depth.MeterBonus = 20
+Depth.StrengthLimitAttribute = "FishingStrengthLimit"
 local REVEAL_WEIGHT_DECAY = 0.8
 
 function Depth.GetRevealZoneProbability(index: number, count: number): number
@@ -40,6 +41,25 @@ function Depth.GetReachable(ordered, strength: number)
 		})
 	end
 	return reachable
+end
+
+function Depth.NormalizeStrengthLimit(value: unknown): number
+	if type(value) == "number" and value >= Depth.Margin and value < math.huge and value % 1 == 0 then
+		return value
+	end
+	return 0
+end
+
+function Depth.GetCastTarget(ordered, strength: number, strengthLimit: number?)
+	local limit = Depth.NormalizeStrengthLimit(strengthLimit)
+	local ceiling = if limit > 0 then math.min(strength, limit) else strength
+	for index = #ordered, 1, -1 do
+		local zone = ordered[index]
+		if ceiling >= zone.MinDepth + Depth.Margin then
+			return math.min(ceiling, zone.MaxDepth - Depth.Margin), zone
+		end
+	end
+	return nil, nil
 end
 
 function Depth.GetZoneAtDepth(ordered, depth: number)
