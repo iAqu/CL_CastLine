@@ -40,6 +40,8 @@ local ZONE_COLORS = {
 }
 local DEPTH_CAST_HOLD = 0.75
 local DEPTH_CAST_FADE = 0.25
+local LUCK_PER_DEPTH_ZONE = 3
+local DEPTH_LUCK_GROWTH = 1.77
 
 local function child(parent, name, className)
 	local instance = parent:FindFirstChild(name)
@@ -156,6 +158,8 @@ function FishingSequenceInfo:_bindDepthCast(gui)
 		label.Parent = gui
 	end
 	label.Visible = false
+	self.owner:_save(word, { "Visible" })
+	word.Visible = false
 	local gradient = label:FindFirstChildOfClass("UIGradient")
 	if gradient then
 		self.owner:_save(gradient, { "Enabled" })
@@ -173,7 +177,7 @@ function FishingSequenceInfo:_bindDepthCast(gui)
 		self.owner:_save(instance, { property })
 		table.insert(self.depthFadeProperties, { instance = instance, property = property, base = instance[property] })
 	end
-	for _, text in { self.value, word, label } do
+	for _, text in { self.value, label } do
 		track(text, "TextTransparency")
 		track(text, "TextStrokeTransparency")
 		local textStroke = text:FindFirstChildOfClass("UIStroke")
@@ -183,8 +187,8 @@ function FishingSequenceInfo:_bindDepthCast(gui)
 	end
 end
 
-function FishingSequenceInfo:SetDepthCastDisplay(value, zone, settledAt)
-	self.depthCastValue = value
+function FishingSequenceInfo:SetDepthCastDisplay(depthProgress, zone, settledAt)
+	self.depthCastValue = 1 + LUCK_PER_DEPTH_ZONE * depthProgress
 	self.depthZone = zone
 	self.depthCastSettledAt = settledAt
 end
@@ -275,8 +279,20 @@ function FishingSequenceInfo:_updateLuck(now)
 			self.owner:_sound("LuckTick", nil, pitch)
 		end
 	end
-	self.value.Text = if self.depthCast then string.format("%.2fX", self.shown)
-		else string.format("%.0fX", math.ceil(self.shown))
+	if self.depthCast then
+		-- Keep the linear counter for pulse, color and sound cues.
+		local depthProgress = (self.shown - 1) / LUCK_PER_DEPTH_ZONE
+		local luck = 1 + LUCK_PER_DEPTH_ZONE * (DEPTH_LUCK_GROWTH ^ depthProgress - 1) / (DEPTH_LUCK_GROWTH - 1)
+		local displayLuck = if luck >= 100 then math.round(luck) else luck
+		if self.displayLuck ~= displayLuck then
+			self.displayLuck = displayLuck
+			local number = if luck >= 100 then NumberUtil.FormatNumberWithComma(displayLuck)
+				else string.format("%.2f", luck)
+			self.value.Text = number .. "X LUCK"
+		end
+	else
+		self.value.Text = string.format("%.0fX", math.ceil(self.shown))
+	end
 	local progress = if self.pulseAt then math.clamp((now - self.pulseAt) / 0.5, 0, 1) else 1
 	local strength = (1 - progress) ^ 2
 	self.scale.Scale = self.baseScale * (1 + 0.45 * strength * math.cos(progress * math.pi * 4))
@@ -373,7 +389,10 @@ function FishingSequenceInfo:Update(now, bite, guideVisible: boolean?)
 	self:_updateLuck(now)
 	if preview or target then
 		self.chance = self.chance or FishingChanceReveal.new(self.luck)
-		local tickProgress, revealStrength, strongReveal = self.chance:Update(now, bite, target, revealed, revealAt)
+		local multiplier = if target and target == bite.revealChanceDenominator
+			then self.owner.revealDenominatorMultiplier else nil
+		local tickProgress, revealStrength, strongReveal =
+			self.chance:Update(now, bite, target, revealed, revealAt, multiplier)
 		if tickProgress then
 			self.owner:_sound("LuckTick", 0.22 + 0.12 * tickProgress, 0.92 + 0.8 * tickProgress)
 		elseif revealStrength then

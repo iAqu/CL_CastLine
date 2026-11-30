@@ -10,6 +10,13 @@ local BonusView = {}
 BonusView.__index = BonusView
 
 local MULTIPLIER_TEXT = "×" .. Config.BonusMultiplier
+local OFFER_WARNING_SECONDS = 1.5
+local OFFER_FADE_SECONDS = 0.5
+
+local function findSound(folder, name)
+	local sound = folder and folder:FindFirstChild(name)
+	return if sound and sound:IsA("Sound") then sound else nil
+end
 
 function BonusView.GetScale(safeHeight)
 	return math.clamp(safeHeight / 640, 0.92, 1.5)
@@ -59,13 +66,19 @@ function BonusView.new(gui, stopButton, onClaim, onConfirmed)
 	countdown.Parent = gui.Effects
 	local sounds = ReplicatedStorage:FindFirstChild("Sound")
 	local guiSounds = sounds and sounds:FindFirstChild("Gui")
-	local impactSound = guiSounds and guiSounds:FindFirstChild("TrainingBonusImpact")
-	if impactSound and impactSound:IsA("Sound") then
+	local impactSound = findSound(guiSounds, "TrainingBonusImpact")
+	local offerSound = findSound(guiSounds, "TrainingBonusOffer")
+	local soundsToPreload = {}
+	if impactSound then
+		table.insert(soundsToPreload, impactSound)
+	end
+	if offerSound then
+		table.insert(soundsToPreload, offerSound)
+	end
+	if #soundsToPreload > 0 then
 		task.spawn(function()
-			ContentProvider:PreloadAsync({ impactSound })
+			ContentProvider:PreloadAsync(soundsToPreload)
 		end)
-	else
-		impactSound = nil
 	end
 
 	return setmetatable({
@@ -78,6 +91,7 @@ function BonusView.new(gui, stopButton, onClaim, onConfirmed)
 		onClaim = onClaim,
 		onConfirmed = onConfirmed,
 		impactSound = impactSound,
+		offerSound = offerSound,
 		random = Random.new(),
 	}, BonusView)
 end
@@ -234,13 +248,25 @@ function BonusView:Update(offer, active, now, canClaim, scale)
 		if self.offerId ~= offer.id then
 			self:_showOffer(offer.id)
 		end
+		local offerRemaining = offer.expiresAt - now
+		if canClaim and offerRemaining > OFFER_FADE_SECONDS and offer.id > (self.lastAnnouncedOfferId or 0) then
+			self.lastAnnouncedOfferId = offer.id
+			if self.offerSound then
+				SoundHelper.PlaySound(self.offerSound)
+			end
+		end
 		local size = math.round(88 * scale)
-		local fade = 1 - math.clamp(offer.expiresAt - now, 0, 1)
+		local fade = 1 - math.clamp(offerRemaining / OFFER_FADE_SECONDS, 0, 1)
+		local age = math.max(0, Config.BonusOfferSeconds - offerRemaining)
+		local warningAge = math.max(0, OFFER_WARNING_SECONDS - offerRemaining)
+		local borderPulse = 0.5 - 0.5 * math.cos(warningAge * 4 * math.pi)
 		self.button.Size = UDim2.fromOffset(size, size)
 		self.button.Interactable = canClaim
 		self.buttonFace.BackgroundTransparency = fade
 		self.buttonText.TextTransparency = fade
+		self.buttonText.Rotation = 3 * math.sin(age * 2 * math.pi)
 		self.buttonBorder.Thickness = 3 * scale
+		self.buttonBorder.Color = Theme.Outline:Lerp(Theme.Accent, 0.82 * borderPulse)
 		self.buttonTextStroke.Thickness = 2.5 * scale
 		self.buttonBorder.Transparency = fade
 		self.buttonTextStroke.Transparency = fade

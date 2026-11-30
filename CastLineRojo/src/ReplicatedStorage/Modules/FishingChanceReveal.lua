@@ -66,7 +66,7 @@ function FishingChanceReveal.new(luck)
 	return setmetatable({ root = root, value = value, scale = scale }, FishingChanceReveal)
 end
 
-function FishingChanceReveal:_setNumber(value, rarity, now)
+function FishingChanceReveal:_setNumber(value, rarity, now, displayValue)
 	local digits = tostring(value)
 	local colorChanged = self.rarity ~= rarity
 	if colorChanged then
@@ -85,8 +85,10 @@ function FishingChanceReveal:_setNumber(value, rarity, now)
 			self.pulseAt, self.pulseStrength = now, if strong then 0.24 else 0.09
 		end
 		self.number, self.digits = value, digits
-		local denominator = if value >= 1e9 then string.format("%.2e", value) else NumberUtil.FormatNumberWithComma(value)
-		self.value.Text = "1 in " .. denominator
+	end
+	if self.displayNumber ~= displayValue then
+		self.displayNumber = displayValue
+		self.value.Text = "1 in " .. NumberUtil.FormatNumberWithComma(displayValue)
 	end
 end
 
@@ -259,7 +261,7 @@ function FishingChanceReveal:Hide()
 	end
 end
 
-function FishingChanceReveal:_roll(now, timeline, target, revealAt)
+function FishingChanceReveal:_roll(now, timeline, target, revealAt, displayTarget)
 	local elapsed = now - timeline.startedAt
 	if timeline.phase == "Lifting" then
 		elapsed += timeline.struggleTime
@@ -270,17 +272,19 @@ function FishingChanceReveal:_roll(now, timeline, target, revealAt)
 	local introShare = math.min(0.25, 0.9 / math.log(math.max(target, 2)))
 	local eased = (1 - introShare) * alpha ^ 2 * (3 - 2 * alpha) + introShare * (1 - (1 - alpha) ^ 8)
 	local value = math.clamp(math.floor(target ^ eased), 1, math.max(1, target - 1))
+	local displayValue = if displayTarget == target then value
+		else math.clamp(math.floor(displayTarget ^ eased), 1, displayTarget - 1)
 	if value > (self.number or 1) and now >= self.nextTickAt then
 		-- 按滚动曲线在对数刻度上的速度调节滴答间隔。
 		local slope = (1 - introShare) * 6 * alpha * (1 - alpha) + introShare * 8 * (1 - alpha) ^ 7
 		local speed = math.log10(target) * slope / duration
 		self.nextTickAt = now + math.clamp(0.18 / (0.8 + speed), 0.055, 0.21)
-		return value, eased
+		return value, displayValue, eased
 	end
-	return value
+	return value, displayValue
 end
 
-function FishingChanceReveal:Update(now, bite, target, revealed, revealAt)
+function FishingChanceReveal:Update(now, bite, target, revealed, revealAt, multiplier)
 	self.root.Visible = true
 	if self.bite ~= bite then
 		if self.effects then
@@ -288,8 +292,13 @@ function FishingChanceReveal:Update(now, bite, target, revealed, revealAt)
 			self.effects = nil
 		end
 		self.bite, self.number, self.digits, self.pulseAt, self.lockedAt = bite, nil, nil, nil, nil
+		self.displayNumber = nil
 		self.revealViewport = nil
 		self.nextTickAt = now
+	end
+	local displayTarget = target
+	if target and multiplier and multiplier > 1 then
+		displayTarget = validDenominator(target * multiplier) or target
 	end
 
 	if revealed then
@@ -298,7 +307,7 @@ function FishingChanceReveal:Update(now, bite, target, revealed, revealAt)
 			local rarity = RarityConfig.Get(bite.fishConfig.Rarity)
 			local strength = math.clamp((rarity.Index - 1) / 11, 0, 1)
 			local colorTier = colorFor(target)
-			self:_setNumber(target, colorTier, now)
+			self:_setNumber(target, colorTier, now, displayTarget)
 			local strong = rarity.Index >= RarityConfig.ByName.Legendary.Index
 			self.lockedAt = now
 			self.punch = if strong then 0.56 + 0.20 * strength else 0.26 + 0.14 * strength
@@ -325,11 +334,11 @@ function FishingChanceReveal:Update(now, bite, target, revealed, revealAt)
 		return nil, revealStrength, strongReveal
 	end
 
-	local value, tickProgress = 1, nil
+	local value, displayValue, tickProgress = 1, 1, nil
 	if target then
-		value, tickProgress = self:_roll(now, bite.timeline, target, revealAt)
+		value, displayValue, tickProgress = self:_roll(now, bite.timeline, target, revealAt, displayTarget)
 	end
-	self:_setNumber(value, colorFor(value), now)
+	self:_setNumber(value, colorFor(value), now, displayValue)
 	local pulse = if self.pulseAt then math.clamp((now - self.pulseAt) / 0.22, 0, 1) else 1
 	local swing = (self.pulseStrength or 0) * (1 - pulse) ^ 2 * math.cos(pulse * math.pi * 2)
 	local scale = self:_baseTextScale() * (1 + swing)

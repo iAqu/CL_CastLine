@@ -173,10 +173,15 @@ function Effects:_clearBonusCharacter()
 	if visual.aura then
 		visual.aura:Destroy()
 	end
+	if visual.spotlight.Parent then
+		visual.spotlight.Parent:Destroy()
+	end
+	for _, highlight in visual.highlights do
+		highlight:Destroy()
+	end
 	if visual.baseScale and visual.character.Parent then
 		visual.character:ScaleTo(visual.baseScale)
 	end
-	visual.highlight:Destroy()
 end
 
 function Effects:UpdateBonusCharacter()
@@ -216,8 +221,51 @@ function Effects:UpdateBonusCharacter()
 	local wave = 0.5 + 0.5 * math.cos(elapsed * 2 * math.pi / 1.05)
 	local impact = 1 - math.clamp((elapsed - 0.045) / 0.22, 0, 1)
 	impact *= impact
-	visual.highlight.FillTransparency = 0.60 - 0.10 * wave - 0.24 * impact
-	visual.highlight.OutlineTransparency = 0.42 - 0.14 * wave - 0.20 * impact
+	local fillTransparency = 0.48 - 0.12 * wave - 0.14 * impact
+	local outlineTransparency = 0.38 - 0.14 * wave - 0.16 * impact
+	for _, highlight in visual.highlights do
+		highlight.FillTransparency, highlight.OutlineTransparency = fillTransparency, outlineTransparency
+	end
+	visual.spotlight.Brightness = 1.35 + 0.40 * wave + 0.45 * impact
+end
+
+local function highlightBonusBody(character, root)
+	local highlights = {}
+	-- Body parts sit directly in the character and accessories own their handles.
+	-- The welded barbell remains in its own model and keeps its original material.
+	for _, child in character:GetChildren() do
+		local part = if child:IsA("Accessory") then child:FindFirstChild("Handle") else child
+		if not part or not part:IsA("BasePart") or part == root or part.Transparency >= 1 then
+			continue
+		end
+		local highlight = Instance.new("Highlight")
+		highlight.Name, highlight.Adornee = "TrainingBonusHighlight", part
+		highlight.DepthMode = Enum.HighlightDepthMode.Occluded
+		highlight.FillColor, highlight.FillTransparency = BonusTheme.CharacterFill, 0.22
+		highlight.OutlineColor, highlight.OutlineTransparency = BonusTheme.CharacterOutline, 0.08
+		highlight.Parent = part
+		table.insert(highlights, highlight)
+	end
+	return highlights
+end
+
+local function mountBonusSpotlight(character, root, scale)
+	local head = character:FindFirstChild("Head")
+	local headHeight = if head and head:IsA("BasePart")
+		then root.CFrame:PointToObjectSpace(head.Position).Y + head.Size.Y / 2
+		else 2.5 * scale
+	local position = Vector3.new(0, headHeight + 1.35 * scale, -0.9 * scale)
+	local aim = Vector3.new(0, headHeight - 1.0 * scale, 0)
+	local mount = Instance.new("Attachment")
+	mount.Name = "TrainingBonusLightMount"
+	mount.CFrame = CFrame.lookAt(position, aim)
+	local light = Instance.new("SpotLight")
+	light.Name = "TrainingBonusSpotlight"
+	light.Face, light.Angle, light.Range = Enum.NormalId.Front, 40, 4.6 * scale
+	light.Color, light.Brightness, light.Shadows = BonusTheme.CharacterLight, 2.2, false
+	light.Parent = mount
+	mount.Parent = root
+	return light
 end
 
 function Effects:Bonus(root, endsAt)
@@ -248,26 +296,19 @@ function Effects:Bonus(root, endsAt)
 
 	local character = root and root.Parent
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-	if humanoid and humanoid.Health > 0 then
-		local highlight = Instance.new("Highlight")
-		highlight.Name = "TrainingBonusHighlight"
-		highlight.Adornee = character
-		highlight.DepthMode = Enum.HighlightDepthMode.Occluded
-		highlight.FillColor = BonusTheme.Accent
-		highlight.FillTransparency = 0.26
-		highlight.OutlineColor = BonusTheme.CharacterOutline
-		highlight.OutlineTransparency = 0.08
+	if humanoid and humanoid.Health > 0 and root:IsA("BasePart") then
+		local scale = character:GetScale()
 		-- The locked avatar already contains its welded barbell, so scale both together from the original baseline.
 		self.bonusCharacter = {
 			character = character,
 			humanoid = humanoid,
 			aura = BonusAura.Mount(character, root, humanoid),
-			highlight = highlight,
+			highlights = highlightBonusBody(character, root),
+			spotlight = mountBonusSpotlight(character, root, scale),
 			startedAt = workspace:GetServerTimeNow(),
 			endsAt = endsAt,
-			baseScale = character:GetScale(),
+			baseScale = scale,
 		}
-		highlight.Parent = character
 	end
 end
 

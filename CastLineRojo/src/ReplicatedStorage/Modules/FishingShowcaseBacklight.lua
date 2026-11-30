@@ -1,3 +1,4 @@
+local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 local RarityConfig = require(script.Parent.RarityConfig)
 local RarityPresentation = require(script.Parent.RarityPresentation)
@@ -10,15 +11,24 @@ local RING_PERIOD = 0.72
 local RING_INTERVAL = 0.18
 local RING_DURATION = 0.62
 local RING_RARITY = RarityConfig.Get("Legendary").Index
-local SMALL_RAY_VIEWPORT_FRACTION = 0.18
+local SMALL_RAY_VIEWPORT_FRACTION = 0.21
 local SMALL_RAY_SCALE = 0.2
+local RAY_TEXTURE = "rbxasset://textures/gradient.png"
 local RAY_TRANSPARENCY = NumberSequence.new({
 	NumberSequenceKeypoint.new(0, 1),
-	NumberSequenceKeypoint.new(0.25, 0.18),
-	NumberSequenceKeypoint.new(0.47, 0),
-	NumberSequenceKeypoint.new(0.88, 0.72),
+	NumberSequenceKeypoint.new(0.16, 0.39),
+	NumberSequenceKeypoint.new(0.31, 0.04),
+	NumberSequenceKeypoint.new(0.60, 0),
+	NumberSequenceKeypoint.new(0.86, 0.22),
 	NumberSequenceKeypoint.new(1, 1),
 })
+
+if RunService:IsClient() then
+	task.defer(function()
+		local contentProvider = game:GetService("ContentProvider")
+		contentProvider:PreloadAsync({ RAY_TEXTURE })
+	end)
+end
 
 local function easeOut(progress)
 	return 1 - (1 - progress) ^ 2
@@ -39,16 +49,22 @@ end
 local function addRay(parent, index, count, color)
 	local pivot = centeredFrame("RayPivot", parent, UDim2.fromScale(1, 1))
 	pivot.Rotation = (index - 1) * 360 / count
-	local ray = Instance.new("Frame")
+	local long = index % 2 == 1
+	local length = if long then 0.5 else 0.42
+	local width = if long then 0.19 else 0.13
+	local ray = Instance.new("ImageLabel")
 	ray.Name = "Ray"
-	ray.AnchorPoint = Vector2.new(0.5, 1)
-	ray.Position = UDim2.fromScale(0.5, 0.5)
-	ray.Size = if index % 2 == 1 then UDim2.fromScale(0.084, 0.5) else UDim2.fromScale(0.057, 0.42)
+	ray.AnchorPoint = Vector2.new(0.5, 0.5)
+	ray.Position = UDim2.fromScale(0.5, 0.5 - length / 2)
+	ray.Size = UDim2.fromScale(length, width)
+	-- The rotated texture feathers the sides and the gradient fades along the ray.
+	ray.Rotation = 90
 	ray.BorderSizePixel = 0
-	ray.BackgroundColor3 = color
 	ray.BackgroundTransparency = 1
+	ray.Image = RAY_TEXTURE
+	ray.ImageColor3 = color
+	ray.ImageTransparency = 1
 	local gradient = Instance.new("UIGradient")
-	gradient.Rotation = 90
 	gradient.Transparency = RAY_TRANSPARENCY
 	gradient.Parent = ray
 	ray.Parent = pivot
@@ -112,6 +128,7 @@ function Backlight.new(bite, now)
 	anchor.CanCollide, anchor.CanTouch, anchor.CanQuery = false, false, false
 	local billboard = Instance.new("BillboardGui")
 	billboard.Name = "Backlight"
+	billboard:SetAttribute("FishingBillboardExempt", true)
 	billboard.Adornee = anchor
 	billboard.AlwaysOnTop = false
 	billboard.LightInfluence = 0
@@ -138,8 +155,8 @@ function Backlight.new(bite, now)
 		rings = rings,
 		startedAt = now,
 		speed = 18 + 4 * level,
-		sizeRatio = 1.58 + 0.08 * level,
-		opacity = math.min(0.34 + 0.04 * level, 0.78),
+		sizeRatio = 1.72 + 0.08 * level,
+		opacity = math.min(0.70 + 0.024 * level, 0.99),
 		ringSizeRatio = 1.4 + 0.02 * level,
 	}, Backlight)
 end
@@ -180,7 +197,7 @@ function Backlight:Update(now)
 	self.rotor.Size = UDim2.fromScale(rayScale, rayScale)
 	self.rotor.Rotation = (age * self.speed) % 360
 	for _, ray in self.rays do
-		ray.BackgroundTransparency = 1 - opacity
+		ray.ImageTransparency = 1 - opacity
 	end
 	local ringScale = ringBodyDiameter * self.ringSizeRatio / diameter
 	for index, ring in self.rings do

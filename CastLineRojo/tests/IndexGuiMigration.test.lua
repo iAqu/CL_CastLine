@@ -50,6 +50,9 @@ local function instance(class, name, parent)
 	function o:FindFirstChild(childName)
 		for _, child in ipairs(self.children) do if child.Name == childName then return child end end
 	end
+	function o:FindFirstChildOfClass(className)
+		for _, child in ipairs(self.children) do if child.ClassName == className then return child end end
+	end
 	function o:WaitForChild(childName) return assert(self:FindFirstChild(childName), childName) end
 	function o:GetAttribute() return nil end
 	function o:GetChildren() return table.clone(self.children) end
@@ -143,6 +146,8 @@ local function harness(fishData, zonesData)
 	end
 	local detail = instance("Frame", "DetailFrame", main)
 	for _, name in ipairs({ "NameLabel", "RarityLabel", "PriceLabel" }) do instance("TextLabel", name, detail) end
+	local price = detail.PriceLabel
+	price.TextColor3 = "reward color"
 	instance("ImageLabel", "Icon", instance("ViewportFrame", "ViewportFrame", detail))
 	local claim = instance("TextButton", "ClaimButton", detail)
 	instance("TextLabel", "NameLabel", claim)
@@ -155,6 +160,7 @@ local function harness(fishData, zonesData)
 	instance("TextLabel", "ProgressLabel", progress)
 	local state = promise()
 	local requests, warnings, greens, reds = {}, {}, {}, {}
+	local rewardTweens, cashSounds = {}, 0
 	local service = { IndexDiscovered = signal(), IndexRewardClaimed = signal(), GetIndexState = function() return state end }
 	function service:ClaimIndexReward(id)
 		local request = promise()
@@ -186,15 +192,38 @@ local function harness(fishData, zonesData)
 		FishInventoryData = fish, FishingDepth = FishingDepth, GuiAnimation = animation, RarityConfig = rarity, NumberUtil = NumberUtil,
 		RarityPresentation = { GetColor = function(r) return "color-" .. r end },
 		GuiUtil = { SetRarityGradient = function(background, value) background.Rarity = value end },
-		SoundHelper = { PlaySound = function() end }, Constants = { SoundRes = { GUI_BUTTON_CLICK = "click" } },
+		SoundHelper = { PlaySound = function() end, PlayCashRegister = function() cashSounds += 1 end },
+		Constants = { SoundRes = { GUI_BUTTON_CLICK = "click" } },
 		NotificationClient = { GreenNotify = function(t) table.insert(greens, t) end, RedNotify = function(t) table.insert(reds, t) end },
 	} } }
 	services.ReplicatedFirst = instance("ReplicatedFirst", "ReplicatedFirst")
 	instance("Folder", "Data", services.ReplicatedFirst).ZonesData = zones
 	function services.ReplicatedFirst.Data:WaitForChild(name) return assert(self[name], name) end
 	services.CollectionService = { GetTagged = function() return {} end, GetInstanceAddedSignal = signal }
-	services.TweenService = { Create = function(_, target, _, goals)
-		return { Play = function() for key, value in pairs(goals) do target[key] = value end end }
+	services.TweenService = { Create = function(_, target, info, goals)
+		local function applyGoals()
+			for key, value in pairs(goals) do target[key] = value end
+		end
+		if target ~= price and target.Parent ~= price then return { Play = applyGoals } end
+		local completed
+		local tween = { duration = info.Time, target = target, Completed = {
+			Once = function(_, callback) completed = callback end,
+		} }
+		function tween:Play()
+			assert(claim.NameLabel.Text == "CLAIMED", "Reward motion must follow the claimed status")
+			table.insert(rewardTweens, self)
+		end
+		function tween:Cancel()
+			self.cancelled = true
+			if completed then completed("Cancelled") end
+		end
+		function tween:finish()
+			if not self.cancelled then
+				applyGoals()
+				if completed then completed("Completed") end
+			end
+		end
+		return tween
 	end }
 	local nextFrameJobs, delayedJobs = {}, {}
 	services.RunService = { RenderStepped = { Wait = function() end } }
@@ -206,8 +235,16 @@ local function harness(fishData, zonesData)
 	local env = setmetatable({
 		game = { GetService = function(_, name) return services[name] end }, require = function(value) return value end,
 		Color3 = { new = function() return "white" end, fromRGB = function(r, g, b)
-			return if r == 255 and g == 215 and b == 0 then "gold" else "shadow"
+			if r == 255 and g == 215 and b == 0 then return "gold" end
+			return if r == 255 then "reward highlight" else "shadow"
 		end },
+		Instance = { new = function(className)
+			local newInstance = instance(className, className)
+			newInstance.Scale = 1
+			return newInstance
+		end },
+		Enum = { EasingStyle = { Quad = "Quad" }, EasingDirection = { Out = "Out" },
+			PlaybackState = { Completed = "Completed" } },
 		Vector2 = { new = function(x, y) return { X = x, Y = y } end },
 		task = {
 			spawn = function(callback) table.insert(nextFrameJobs, callback) end,
@@ -219,7 +256,7 @@ local function harness(fishData, zonesData)
 		UDim = { new = udim },
 		UDim2 = { new = udim2 },
 		warn = function(...) table.insert(warnings, {...}) end,
-		TweenInfo = { new = function() return {} end },
+		TweenInfo = { new = function(seconds) return { Time = seconds } end },
 	}, { __index = getfenv() })
 	services.ReplicatedStorage.Modules.ButtonAnimation = assert(load(
 		read("src/ReplicatedStorage/Modules/ButtonAnimation.lua"), "ButtonAnimation", "t", env
@@ -236,6 +273,7 @@ local function harness(fishData, zonesData)
 		gui = gui, old = old, items = items, detail = detail, claim = claim, bg = bg, progress = progress, bar = bar,
 		service = service, state = state, requests = requests, home = home, warnings = warnings,
 		greens = greens, reds = reds, fish = fish,
+		price = price, rewardTweens = rewardTweens, cashSounds = function() return cashSounds end,
 		open = function() gui.Enabled = true; gui.changed:Fire() end,
 		close = function() gui.Enabled = false; gui.changed:Fire() end,
 		nextFrame = function() runJobs(nextFrameJobs) end,
@@ -323,7 +361,9 @@ h.claim.Activated:Fire()
 assert(#h.requests == 1 and h.requests[1].itemId == "B" and not h.claim.Active)
 h.select("C")
 h.service.IndexRewardClaimed:Fire("B")
+assert(h.cashSounds() == 0 and #h.rewardTweens == 0 and #h.greens == 0, "Broadcast only syncs claim state")
 h.requests[1]:resolve({ IsSuccess = true, ResultText = "Claimed!" })
+assert(h.cashSounds() == 1 and #h.rewardTweens == 0 and #h.greens == 1, "The sound and notice survive switching fish")
 assertSelection(h, "C")
 assert(h.detail.NameLabel.Text == "???" and h.claim.NameLabel.Text == "LOCKED", "Late success must retain the current selection")
 assert(not h.card("B").PetButton.Dot.Visible and not h.home.dot)
@@ -344,14 +384,70 @@ assert(h.claim.Active and h.claim.NameLabel.Text == "CLAIM", "Network failure mu
 h.claim.Activated:Fire()
 h.requests[3]:resolve({ IsSuccess = false, ResultText = "Try again" })
 assert(h.claim.Active and h.reds[1] == "Try again")
+assert(h.cashSounds() == 1 and #h.rewardTweens == 0, "Failed attempts must not play success feedback")
 h.claim.Activated:Fire()
+h.service.IndexRewardClaimed:Fire("C")
+assert(h.claim.NameLabel.Text == "CLAIMED" and h.cashSounds() == 1 and #h.rewardTweens == 0,
+	"A broadcast before the reply updates the visible claim state only")
 h.requests[4]:resolve({ IsSuccess = true, ResultText = "Done" })
 assertSelection(h, "C")
 assert(h.claim.NameLabel.Text == "CLAIMED" and not h.home.dot and #h.greens == 2)
+local rewardScale = assert(h.price:FindFirstChildOfClass("UIScale"))
+assert(h.cashSounds() == 2 and #h.rewardTweens == 2, "A successful retry plays both tweens and one sound")
+assert(rewardScale.Scale == 1.06 and h.price.TextColor3 == "reward highlight")
+for _, tween in ipairs(h.rewardTweens) do
+	assert(tween.duration == 0.28)
+	tween:finish()
+end
+assert(rewardScale.Scale == 1 and h.price.TextColor3 == "reward color", "The original style must return after the animation")
+h.service.IndexRewardClaimed:Fire("C")
+h.claim.Activated:Fire()
+assert(h.cashSounds() == 2 and #h.rewardTweens == 2 and #h.requests == 4 and #h.greens == 2)
 h.select("D")
 h.select("D")
 assertSelection(h, "D")
 assert(h.detail.ViewportFrame.Icon.Image == "" and #h.warnings == 2, "Missing icons stay blank and warn once")
+
+local feedback = harness()
+local existingScale = instance("UIScale", "ExistingScale", feedback.price)
+existingScale.Scale = 0.9
+local activeGradient = instance("UIGradient", "Active", feedback.price)
+activeGradient.Enabled = true
+local disabledGradient = instance("UIGradient", "Disabled", feedback.price)
+disabledGradient.Enabled = false
+feedback.state:resolve({ DiscoveryLog = { A = true, B = true, C = true, D = true }, RewardClaimLog = {},
+	CollectionProgress = { CollectedCount = 4, TotalCount = 4 } })
+feedback.open()
+feedback.claim.Activated:Fire()
+feedback.requests[1]:resolve({ IsSuccess = true, ResultText = "Done" })
+assert(existingScale.Scale == 0.9 * 1.06 and #feedback.price:GetChildren() == 3, "Use the original UIScale as the baseline")
+assert(not activeGradient.Enabled and not disabledGradient.Enabled, "The normal gradient must not tint the gold flash")
+feedback.select("B")
+assert(existingScale.Scale == 0.9 and feedback.price.TextColor3 == "reward color")
+assert(activeGradient.Enabled and not disabledGradient.Enabled, "Switching must restore the original gradient")
+assert(feedback.rewardTweens[1].cancelled and feedback.rewardTweens[2].cancelled, "Switching must cancel both tweens")
+feedback.claim.Activated:Fire()
+feedback.requests[2]:resolve({ IsSuccess = true, ResultText = "Done" })
+feedback.close()
+assert(existingScale.Scale == 0.9 and feedback.price.TextColor3 == "reward color")
+assert(activeGradient.Enabled and not disabledGradient.Enabled, "Closing must restore the original gradient")
+assert(feedback.rewardTweens[3].cancelled and feedback.rewardTweens[4].cancelled, "Closing must cancel both tweens")
+feedback.open()
+feedback.select("C")
+feedback.claim.Activated:Fire()
+feedback.close()
+feedback.requests[3]:resolve({ IsSuccess = true, ResultText = "Done" })
+assert(#feedback.rewardTweens == 4 and feedback.cashSounds() == 3 and #feedback.greens == 3,
+	"A late response while closed still reports the award without motion")
+feedback.open()
+assert(feedback.claim.NameLabel.Text == "CLAIMED")
+feedback.select("D")
+feedback.claim.Activated:Fire()
+feedback.select("B")
+feedback.select("D")
+feedback.requests[4]:resolve({ IsSuccess = true, ResultText = "Done" })
+assert(#feedback.rewardTweens == 4 and feedback.cashSounds() == 4 and #feedback.greens == 4,
+	"Returning to a fish before its response must not replay that detail view's motion")
 
 -- Events during initial load must survive an older state response.
 local early = harness()

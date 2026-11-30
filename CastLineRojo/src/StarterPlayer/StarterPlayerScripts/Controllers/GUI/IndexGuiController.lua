@@ -2,6 +2,7 @@ local Players = game:GetService("Players")
 local ReplicatedFirst = game:GetService("ReplicatedFirst")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
 
 local Knit = require(ReplicatedStorage.Packages.Knit)
 local FishInventoryData = require(ReplicatedStorage.Modules.FishInventoryData)
@@ -14,6 +15,7 @@ local NumberUtil = require(ReplicatedStorage.Modules.NumberUtil)
 local RarityConfig = require(ReplicatedStorage.Modules.RarityConfig)
 local RarityPresentation = require(ReplicatedStorage.Modules.RarityPresentation)
 local NotificationClient = require(ReplicatedStorage.Modules.NotificationClient)
+local SoundHelper = require(ReplicatedStorage.Modules.SoundHelper)
 
 local playerGui = Players.LocalPlayer:WaitForChild("PlayerGui")
 local indexGui = playerGui:WaitForChild("IndexGui")
@@ -27,11 +29,14 @@ local defaultStrokeColor = templateStroke.Color
 local defaultStrokeThickness = templateStroke.Thickness
 local detailFrame = mainFrame:WaitForChild("DetailFrame")
 local detailIcon = detailFrame:WaitForChild("ViewportFrame"):WaitForChild("Icon") :: ImageLabel
+local priceLabel = detailFrame:WaitForChild("PriceLabel") :: TextLabel
 local claimButton = detailFrame:WaitForChild("ClaimButton") :: TextButton
 local claimBackground = claimButton:WaitForChild("BG")
 local claimableGradient = claimBackground:WaitForChild("ClaimableGradient") :: UIGradient
 local disabledGradient = claimBackground:WaitForChild("DisabledGradient") :: UIGradient
 local progressFrame = mainFrame:WaitForChild("ProgressFrame") :: Frame
+local rewardTweenInfo = TweenInfo.new(0.28, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+local rewardHighlight = Color3.fromRGB(255, 225, 110)
 
 type CollectionProgress = { CollectedCount: number, TotalCount: number }
 type AreaDefinition = { Id: string, Name: string, Icon: string?, IsZone: boolean, ItemIds: { string } }
@@ -48,6 +53,8 @@ local selectedItemId: string? = nil
 local stateReady = false
 local hasOpened = false
 local scrollGeneration = 0
+local rewardViewGeneration = 0
+local stopRewardAnimation: (() -> ())? = nil
 
 local IndexGuiController = Knit.CreateController({ Name = "IndexGuiController" })
 
@@ -218,7 +225,7 @@ local function updateDetail()
 	detailFrame.RarityLabel.Text = RarityConfig.Normalize(item.Rarity)
 	detailFrame.RarityLabel.TextColor3 = RarityPresentation.GetColor(item.Rarity)
 	local reward = math.round((tonumber(item.DefaultPrice) or 0) * 0.5)
-	detailFrame.PriceLabel.Text = "$" .. NumberUtil.FormatItemPriceCompact(reward)
+	priceLabel.Text = "$" .. NumberUtil.FormatItemPriceCompact(reward)
 	setIcon(detailIcon, itemId)
 
 	local available = isClaimable(itemId) and not pendingClaims[itemId]
@@ -233,7 +240,66 @@ local function updateDetail()
 		else "CLAIM"
 end
 
+local function invalidateRewardView()
+	rewardViewGeneration += 1
+	if stopRewardAnimation then
+		stopRewardAnimation()
+	end
+end
+
+local function animateRewardPrice()
+	if stopRewardAnimation then
+		stopRewardAnimation()
+	end
+	local scale = priceLabel:FindFirstChildOfClass("UIScale")
+	if not scale then
+		scale = Instance.new("UIScale")
+		scale.Parent = priceLabel
+	end
+	local originalScale = scale.Scale
+	local originalColor = priceLabel.TextColor3
+	local scaleTween = TweenService:Create(scale, rewardTweenInfo, { Scale = originalScale })
+	local colorTween = TweenService:Create(priceLabel, rewardTweenInfo, { TextColor3 = originalColor })
+	local enabledGradients = {}
+	for _, child in priceLabel:GetChildren() do
+		if child:IsA("UIGradient") and child.Enabled then
+			table.insert(enabledGradients, child)
+			child.Enabled = false
+		end
+	end
+
+	local function restoreGradients()
+		for _, gradient in enabledGradients do
+			gradient.Enabled = true
+		end
+	end
+
+	local function stop()
+		stopRewardAnimation = nil
+		scaleTween:Cancel()
+		colorTween:Cancel()
+		scale.Scale = originalScale
+		priceLabel.TextColor3 = originalColor
+		restoreGradients()
+	end
+	stopRewardAnimation = stop
+	colorTween.Completed:Once(function(state)
+		if state == Enum.PlaybackState.Completed and stopRewardAnimation == stop then
+			stopRewardAnimation = nil
+			restoreGradients()
+		end
+	end)
+
+	scale.Scale = originalScale * 1.06
+	priceLabel.TextColor3 = rewardHighlight
+	scaleTween:Play()
+	colorTween:Play()
+end
+
 local function selectItem(itemId: string)
+	if selectedItemId ~= itemId then
+		invalidateRewardView()
+	end
 	if selectedItemId then
 		local previousStroke = entries[selectedItemId].PetButton.BackgroundFrame.UIStroke
 		previousStroke.Color = defaultStrokeColor
@@ -269,6 +335,7 @@ local function claimReward()
 	if not itemId or not isClaimable(itemId) or pendingClaims[itemId] then
 		return
 	end
+	local viewGeneration = rewardViewGeneration
 	pendingClaims[itemId] = true
 	updateDetail()
 	Knit.GetService("IndexService"):ClaimIndexReward(itemId):andThen(function(result)
@@ -277,11 +344,17 @@ local function claimReward()
 			rewardClaimLog[itemId] = true
 			updateEntry(itemId)
 			updateHomeNotification()
+		end
+		updateDetail()
+		if result and result.IsSuccess then
+			if indexGui.Enabled and viewGeneration == rewardViewGeneration then
+				animateRewardPrice()
+			end
 			NotificationClient.GreenNotify(result.ResultText)
+			SoundHelper.PlayCashRegister()
 		elseif result then
 			NotificationClient.RedNotify(result.ResultText)
 		end
-		updateDetail()
 	end):catch(function(err)
 		pendingClaims[itemId] = nil
 		updateDetail()
@@ -383,12 +456,17 @@ function IndexGuiController:KnitStart()
 	indexGui.Enabled = false
 
 	rootFrame.CloseButton.Activated:Connect(function()
+		invalidateRewardView()
 		GuiAnimation.CloseGui(indexGui)
 	end)
 	claimButton.Activated:Connect(claimReward)
 	indexGui:GetPropertyChangedSignal("Enabled"):Connect(function()
 		scrollGeneration += 1
-		if not indexGui.Enabled or not stateReady then
+		if not indexGui.Enabled then
+			invalidateRewardView()
+			return
+		end
+		if not stateReady then
 			return
 		end
 		if not hasOpened then

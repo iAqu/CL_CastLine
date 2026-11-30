@@ -681,8 +681,8 @@ do
 			trail = { Clear = function() end },
 			info = {
 				depthCast = true,
-				SetDepthCastDisplay = function(_, luck, zone, settledAt)
-					sample = { luck = luck, zone = zone.DisplayName, settledAt = settledAt }
+				SetDepthCastDisplay = function(_, depthProgress, zone, settledAt)
+					sample = { depthProgress = depthProgress, zone = zone.DisplayName, settledAt = settledAt }
 				end,
 			},
 			_waterTarget = function()
@@ -703,41 +703,42 @@ do
 
 	depthCast:_release(10)
 	depthCast:_updateDepthCastDisplay(10)
-	assert(sample.luck == 1 and sample.zone == "Shallows", "Start the flight at 1X and surface depth")
+	assert(sample.depthProgress == 0 and sample.zone == "Shallows", "Start the flight at surface depth")
 	depthCast.progress = 0.25
 	depthCast:_updateDepthCastDisplay(10.5)
-	local firstFlightLuck = 1 + 3 * (500 * 7.5 / 530) / 168
-	assert(math.abs(sample.luck - firstFlightLuck) < 1e-6 and sample.zone == "Shallows",
+	local firstFlightProgress = (500 * 7.5 / 530) / 168
+	assert(math.abs(sample.depthProgress - firstFlightProgress) < 1e-6 and sample.zone == "Shallows",
 		"After release, grow Luck from horizontal travel without counting the arc's height")
 	depthCast.progress = 1
 	depthCast:_updateDepthCastDisplay(12)
-	local flightLuck = sample.luck
-	assert(flightLuck > firstFlightLuck, "Keep growing Luck in the air")
+	local flightProgress = sample.depthProgress
+	assert(flightProgress > firstFlightProgress, "Keep growing Luck in the air")
 
 	depthCast.landedAt, depthCast.fishingDepth, depthCast.sampledDepth = 12, 1000, 0
 	depthCast:_updateDepthCastDisplay(12)
-	assert(sample.luck == flightLuck, "Carry the end-of-flight Luck through water entry")
+	assert(sample.depthProgress == flightProgress, "Carry the end-of-flight Luck through water entry")
 	depthCast.sampledDepth = 168
 	depthCast:_updateDepthCastDisplay(12.5)
-	local firstDiveLuck = 1 + 3 * (500 * (30 + 84) / 530) / 168
-	assert(math.abs(sample.luck - firstDiveLuck) < 1e-6 and sample.zone == "Shallows",
+	local firstDiveProgress = (500 * (30 + 84) / 530) / 168
+	assert(math.abs(sample.depthProgress - firstDiveProgress) < 1e-6 and sample.zone == "Shallows",
 		"Keep accruing Luck from dive depth after the flight")
 	depthCast:_updateDepthCastDisplay(12.75)
-	assert(math.abs(sample.luck - firstDiveLuck) < 1e-6, "Elapsed time alone must not change Luck")
+	assert(math.abs(sample.depthProgress - firstDiveProgress) < 1e-6, "Elapsed time alone must not change Luck")
 	depthCast.sampledDepth = 335.99
 	depthCast:_updateDepthCastDisplay(12.75)
-	local beforeBoundary = sample.luck
-	assert(beforeBoundary > 4 and sample.zone == "Shallows", "Use actual depth for the zone label")
+	local beforeBoundary = sample.depthProgress
+	assert(beforeBoundary > 1 and sample.zone == "Shallows", "Use actual depth for the zone label")
 	depthCast.sampledDepth = 336
 	depthCast:_updateDepthCastDisplay(12.75)
-	assert(sample.luck > beforeBoundary and sample.zone == "Coral Reef",
+	assert(sample.depthProgress > beforeBoundary and sample.zone == "Coral Reef",
 		"Switch the zone label at the actual depth boundary")
 	depthCast.sampledDepth = 1002
 	depthCast:_updateDepthCastDisplay(13.5)
-	local deepLuck = sample.luck
-	assert(deepLuck == 9.5625 and sample.zone == "Mangrove Swamp", "Clamp Luck and zone to the target depth")
+	local deepProgress = sample.depthProgress
+	assert(deepProgress == 2 + 164 / 192 and sample.zone == "Mangrove Swamp",
+		"Clamp Luck and zone to the target depth")
 	depthCast:_updateDepthCastDisplay(14)
-	assert(sample.luck == deepLuck and sample.zone == "Mangrove Swamp" and sample.settledAt == 14,
+	assert(sample.depthProgress == deepProgress and sample.zone == "Mangrove Swamp" and sample.settledAt == 14,
 		"Keep the target multiplier and zone through the end of the dive")
 
 	depthCast.info.depthCastFinished = true
@@ -745,15 +746,22 @@ do
 	depthCast:_updateDepthCastDisplay(15)
 	assert(sample == final, "Ending the Luck HUD stops the cast from updating it")
 
-	for _, example in ipairs({ { depth = 33, entry = "1.28", final = "1.59" }, { depth = 47, entry = "1.33", final = "1.84" } }) do
-		local cast = newDepthCast(example.depth)
+	for _, depth in ipairs({ 33, 47 }) do
+		local cast = newDepthCast(depth)
 		cast:_release(10)
 		cast.landedAt, cast.sampledDepth = 12, 0
 		cast:_updateDepthCastDisplay(12)
-		assert(string.format("%.2f", sample.luck) == example.entry, "Show the accrued Luck at the splash")
+		assert(math.abs(sample.depthProgress - (depth * 30 / (30 + depth)) / 168) < 1e-6,
+			"Show the accrued Luck at the splash")
 		cast:_updateDepthCastDisplay(14)
-		assert(string.format("%.2f", sample.luck) == example.final and sample.settledAt == 14,
+		assert(sample.depthProgress == depth / 168 and sample.settledAt == 14,
 			"With the same server Luck, a deeper cast must lock at a higher displayed value")
+	end
+	for index = 1, 15 do
+		local zone = zones["Zone_" .. index]
+		local cast = newDepthCast(zone.MinDepth + 8)
+		assert(cast.revealDenominatorMultiplier == 2 ^ math.max(0, index - 4),
+			"Use the confirmed landing zone for the catch denominator")
 	end
 end
 

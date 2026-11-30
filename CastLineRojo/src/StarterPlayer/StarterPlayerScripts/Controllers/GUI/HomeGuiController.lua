@@ -303,7 +303,8 @@ local function setLuckAmountText(luck: number)
 end
 
 local function bindStrengthDisplay()
-    if not StrengthShadowLabel or not StrengthShadowLabel:IsA("TextLabel")
+    if not StrengthFrame or not StrengthFrame:IsA("GuiObject")
+        or not StrengthShadowLabel or not StrengthShadowLabel:IsA("TextLabel")
         or not StrengthLabel or not StrengthLabel:IsA("TextLabel") then
         return
     end
@@ -323,6 +324,30 @@ local function bindStrengthDisplay()
     localPlayer:GetAttributeChangedSignal("EquippedRodId"):Connect(update)
     localPlayer:GetAttributeChangedSignal("FishingStrengthOffset"):Connect(update)
     update()
+
+    local button = StrengthFrame:FindFirstChild("ImageButton")
+    if not button or not button:IsA("ImageButton") then
+        return
+    end
+
+    local function placeButton()
+        local frameWidth = StrengthFrame.AbsoluteSize.X
+        if frameWidth <= 0 then
+            return
+        end
+
+        local shadowRight = StrengthShadowLabel.AbsolutePosition.X + StrengthShadowLabel.TextBounds.X
+        local textRight = StrengthLabel.AbsolutePosition.X + StrengthLabel.TextBounds.X
+        local right = math.max(shadowRight, textRight) - StrengthFrame.AbsolutePosition.X
+        button.Position = UDim2.fromScale((right + 3) / frameWidth, 0.5)
+    end
+
+    StrengthShadowLabel:GetPropertyChangedSignal("TextBounds"):Connect(placeButton)
+    StrengthLabel:GetPropertyChangedSignal("TextBounds"):Connect(placeButton)
+    StrengthFrame:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+        task.defer(placeButton)
+    end)
+    placeButton()
 end
 
 function HomeGuiController:Init()

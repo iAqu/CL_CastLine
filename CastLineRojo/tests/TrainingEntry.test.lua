@@ -199,13 +199,18 @@ local function advanceTo(time)
 	return step(dt)
 end
 
-assert(state.nextBonusAt >= now + 12 and state.nextBonusAt <= now + 18, "First offer is scheduled 12–18 seconds after entry")
+local function hasOfferDelayAfter(time)
+	local nextOffer = state.nextBonusAt
+	return nextOffer ~= nil and nextOffer >= time + 4 and nextOffer <= time + 6
+end
+
+assert(hasOfferDelayAfter(now), "First offer is scheduled 4–6 seconds after entry")
 assert(advanceTo(state.nextBonusAt - 0.25).bonusOffer == nil, "No offer before its deadline")
 local missed = assert(advanceTo(state.nextBonusAt).bonusOffer, "First scheduled offer appears")
 assert(missed.expiresAt == now + 5, "Each offer lasts five seconds")
 now = missed.expiresAt
 assert(not client:ClaimBonus(player, missed.id).bonusActive, "An expired offer cannot be claimed")
-assert(not step(0).bonusOffer and state.nextBonusAt >= now + 12, "An expired offer clears and starts a fresh wait")
+assert(not step(0).bonusOffer and hasOfferDelayAfter(missed.expiresAt), "An expired offer starts a fresh 4–6 second wait")
 
 data.Training.Xp = 0
 local offer = assert(advanceTo(state.nextBonusAt).bonusOffer, "The next offer appears")
@@ -226,13 +231,13 @@ assert(client:ClaimBonus(player, offer.id).revision == boosted.revision, "A dupl
 now = startedBatch + 6
 local expired = step(6)
 assert(expired.xp == 2 * 2 + 10 * 6 and expired.bonusActive == nil and speed == 1, "Only ten of twelve batched reps earn 6× XP with DoubleTrain")
-assert(state.nextBonusAt >= boosted.bonusActive.endsAt + 12, "Cooldown starts at the boost expiry")
+assert(hasOfferDelayAfter(boosted.bonusActive.endsAt), "The 4–6 second cooldown starts at the boost expiry")
 
 data.Training.Xp = 0
 data.FishingOnboarding = { Stage = "StopTraining" }
 assert(not advanceTo(state.nextBonusAt).bonusOffer and state.nextBonusAt == nil, "The tutorial suppresses bonus offers")
 data.FishingOnboarding.Stage = "Complete"
-assert(not step(0).bonusOffer and state.nextBonusAt >= now + 12, "Leaving the tutorial starts a new wait")
+assert(not step(0).bonusOffer and hasOfferDelayAfter(now), "Leaving the tutorial starts a new wait")
 data.Training.Level, data.Training.Xp = 2, 0
 assert(not advanceTo(state.nextBonusAt).bonusOffer and state.nextBonusAt == nil, "MAX suppresses bonus offers")
 data.Training.Level = 1
@@ -245,4 +250,4 @@ assert(client:ClaimBonus(player, beforeStop.id).bonusActive, "The pending offer 
 assert(step(0.5).xp == 3 and speed == 3, "An ordinary player's boosted rep earns 3× XP and plays at 3× speed")
 assert(not client:Stop(player).bonusActive and state.nextBonusAt == nil and speed == 1, "Stop clears boost and schedule and restores animation speed")
 assert(client:ResolveEntry(player, leaveAndReenter(), true).active, "Re-entry starts a new session")
-assert(not client:ClaimBonus(player, beforeStop.id).bonusActive and state.nextBonusAt >= now + 12, "The previous offer cannot cross training sessions")
+assert(not client:ClaimBonus(player, beforeStop.id).bonusActive and hasOfferDelayAfter(now), "The previous offer cannot cross training sessions")

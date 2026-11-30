@@ -29,7 +29,6 @@ local HOOK_LOOKUP_INTERVAL = 0.35
 local HOOK_LOOKUP_TIMEOUT = 1.5
 local WIND_STREAK_DISTANCE = 8
 local WIND_STREAK_EDGE_BIAS = 1.25
-local LUCK_PER_DEPTH_ZONE = 3
 
 local FishingCastSequence = {}
 FishingCastSequence.__index = FishingCastSequence
@@ -694,6 +693,8 @@ function FishingCastSequence:Cast(value: number, distance: number?, luck: number
 			if result and result.depth then
 				depthZones = depthZones or FishingDepth.Sort(require(ReplicatedFirst.Data.ZonesData))
 				self.depthCastTarget = result.depth
+				local _, zoneIndex = FishingDepth.GetZoneAtDepth(depthZones, result.depth)
+				self.revealDenominatorMultiplier = 2 ^ math.max(0, (zoneIndex or 1) - 4)
 			end
 		else
 			self.info:SetCastProgress(value)
@@ -762,12 +763,12 @@ function FishingCastSequence:_updateDepthCastDisplay(now)
 	end
 	local zone = FishingDepth.GetZoneAtDepth(depthZones, depth)
 	local luckZone, luckZoneIndex = FishingDepth.GetZoneAtDepth(depthZones, luckDepth)
-	local luck = 1
+	local depthProgress = 0
 	if luckZone then
 		local zoneProgress = (luckDepth - luckZone.MinDepth) / (luckZone.MaxDepth - luckZone.MinDepth)
-		luck += (luckZoneIndex - 1 + zoneProgress) * LUCK_PER_DEPTH_ZONE
+		depthProgress = luckZoneIndex - 1 + zoneProgress
 	end
-	self.info:SetDepthCastDisplay(luck, zone, settledAt)
+	self.info:SetDepthCastDisplay(depthProgress, zone, settledAt)
 end
 
 function FishingCastSequence:_updateDiveEffects(now, camera)

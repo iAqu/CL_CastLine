@@ -276,30 +276,35 @@ do
 	local reef = { ZoneId = "Zone_2", DisplayName = "Coral Reef" }
 	local info, owner, gui = fixture(false, false, false, true, true)
 	local label = gui.children.ZoneName
+	local word = info.luck.children.Word
 	for _, phase in { "Preparing", "Casting" } do
 		owner.phase = phase
 		info:Update(10)
 		assert(not info.luck.Visible and not label.Visible and #owner.sounds == 0, "Hide both displays and stay quiet during " .. phase)
 	end
 	owner.phase = "Flying"
-	info:SetDepthCastDisplay(1, shallows)
+	info:SetDepthCastDisplay(0, shallows)
 	info:Update(11)
-	assert(info.luck.Visible and label.Visible and label.Text == "Shallows" and info.value.Text == "1.00X",
+	assert(info.luck.Visible and label.Visible and label.Text == "Shallows" and info.value.Text == "1.00X LUCK",
 		"Show the initial zone and multiplier on release")
+	assert(not word.Visible, "Hide the separate Luck label while the multiplier is visible")
 	assert(info.scale.Scale > info.baseScale, "A 1X cast still gets the release pulse")
+	local shallowGradient = info.valueGradient.Color
 	local shallowColor, shallowStroke = label.TextColor3, label.children.TextStroke.Color
 
 	owner.phase = "Waiting"
-	info:SetDepthCastDisplay(3.5, reef)
+	info:SetDepthCastDisplay(1, reef)
 	info:Update(12)
-	assert(label.Text == "Coral Reef" and info.value.Text == "3.50X", "Update the zone and multiplier during the dive")
+	assert(label.Text == "Coral Reef" and info.value.Text == "4.00X LUCK", "Update the zone and multiplier during the dive")
+	assert(info.valueGradient.Color ~= shallowGradient and info.valueGradient.Color == info.glowGradient.Color,
+		"Keep the shared gradient on the full Luck text as depth changes")
 	assert(label.TextColor3 ~= shallowColor and label.children.TextStroke.Color ~= shallowStroke,
 		"Update both the text and its stroke on a zone change")
 	assert(info.depthZoneScale.Scale > info.depthZoneBaseScale, "Changing depth zones should animate the label")
 
-	info:SetDepthCastDisplay(5, reef, 13)
+	info:SetDepthCastDisplay(2, reef, 13)
 	info:Update(13.75)
-	assert(info.value.Text == "5.00X" and label.Text == "Coral Reef" and label.TextTransparency == 0,
+	assert(info.value.Text == "9.31X LUCK" and label.Text == "Coral Reef" and label.TextTransparency == 0,
 		"Hold the authoritative multiplier and zone for 0.75 seconds")
 	info:Update(13.875)
 	assert(info.luck.Visible and label.Visible and math.abs(label.TextTransparency - 0.5) < 1e-6,
@@ -312,14 +317,15 @@ do
 		original.instance[original.property] = original.value
 	end
 	assert(label.Parent == gui and label.Text == "original text" and not label.Visible, "Restore the preset zone label")
+	assert(word.Visible, "Restore the preset Luck caption when the sequence ends")
 
 	info, owner = fixture(false, false, false, true)
 	label = info.depthZoneLabel
 	assert(not label.Visible and label.Name == "ZoneName", "Create a hidden label when the preset has none")
 	owner.phase = "Flying"
-	info:SetDepthCastDisplay(1, shallows)
+	info:SetDepthCastDisplay(0, shallows)
 	info:Update(15)
-	assert(info.luck.Visible and label.Visible and label.Text == "Shallows" and info.value.Text == "1.00X",
+	assert(info.luck.Visible and label.Visible and label.Text == "Shallows" and info.value.Text == "1.00X LUCK",
 		"Restart from shallow water on the next cast")
 	owner.phase = "Waiting"
 	info:Update(15.1, { timeline = { phase = "Bite" } })
@@ -327,6 +333,32 @@ do
 	assert(not info.luck.Visible and not label.Visible, "Handoff is permanent for the current cast")
 	info:Destroy()
 	assert(label.Parent == nil, "Remove a generated label when the cast ends")
+end
+
+do
+	local info, owner = fixture(false, false, false, true)
+	owner.phase = "Waiting"
+	local finalZone = { ZoneId = "Zone_15", DisplayName = "Cosmic Void" }
+	local previous = 1
+	local originalFormatter = modules.NumberUtil.FormatNumberWithComma
+	modules.NumberUtil.FormatNumberWithComma = function(value)
+		assert(value % 1 == 0, "Large Luck must be formatted as whole numbers")
+		local digits = tostring(value)
+		return (#digits > 3 and digits:sub(1, -4) .. "," .. digits:sub(-3) or digits)
+	end
+	for index = 1, 15 do
+		info:SetDepthCastDisplay(index - 0.5, finalZone)
+		info:Update(10 + index)
+		local shown = tonumber(((info.value.Text:match("^(.+)X LUCK$") or ""):gsub(",", "")))
+		assert(shown and shown > previous, "Every deeper zone must show more cast Luck")
+		previous = shown
+	end
+	assert(info.value.Text == "15,352X LUCK", "Use the intended midpoint Luck in the deepest zone")
+	info:SetDepthCastDisplay(14 + (1080 - 8) / 1080, finalZone)
+	info:Update(26)
+	assert(info.value.Text == "20,339X LUCK", "Show a legible five-digit total at the deepest valid landing")
+	info:Destroy()
+	modules.NumberUtil.FormatNumberWithComma = originalFormatter
 end
 
 do
@@ -743,28 +775,47 @@ end
 do
 	local originalFormatter = modules.NumberUtil.FormatNumberWithComma
 	modules.NumberUtil.FormatNumberWithComma = function(value)
-		assert(value == 6667)
-		return "6,667"
+		return (string.format("%.0f", value):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", ""))
 	end
 	local info = fixture()
-	local bite = {
-		catchChanceDenominator = 6667,
+	for _, case in {
+		{ 6_667, "6,667" },
+		{ 999_999_999, "999,999,999" },
+		{ 1_000_000_000, "1,000,000,000" },
+		{ 1_000_000_001, "1,000,000,001" },
+		{ 1_234_567_890_123, "1,234,567,890,123" },
+	} do
+		info:Update(20, {
+			catchChanceDenominator = case[1],
+			fishConfig = item,
+			catchWeight = 10,
+			timeline = { phase = "Caught", startedAt = 20, struggleTime = 3 },
+		})
+		assert(info.chance.value.Text == "1 in " .. case[2], "Show every digit of the locked denominator")
+	end
+	local rolling = {
+		catchChanceDenominator = 1_234_567_890_123,
 		fishConfig = item,
 		catchWeight = 10,
-		timeline = { phase = "Caught", startedAt = 20, struggleTime = 3 },
+		timeline = {
+			phase = "Lifting", startedAt = 21, struggleTime = 3,
+			liftTiming = { landAt = 1.5 },
+		},
 	}
-	info:Update(20, bite)
-	assert(info.chance.value.Text == "1 in 6,667")
-	local large = table.clone(bite)
-	large.catchChanceDenominator = 1_234_567_890_123
-	info:Update(21, large)
-	assert(info.chance.value.Text == "1 in 1.23e+12")
+	info:Update(22, rolling)
+	local digits = info.chance.value.Text:match("^1 in ([%d,]+)$")
+	assert(digits and digits:find(",", 1, true) and info.chance.number > 1e9
+		and tonumber((digits:gsub(",", ""))) == info.chance.number, "Show every digit while rolling above one billion")
 	info:Destroy()
 	modules.NumberUtil.FormatNumberWithComma = originalFormatter
 end
 
 do
-	local info = fixture()
+	local info, owner = fixture(false, false, false, true)
+	owner.phase = "Waiting"
+	info:SetDepthCastDisplay(0.5, { ZoneId = "Zone_1", DisplayName = "Shallows" })
+	info:Update(20)
+	assert(info.luck.Visible and info.value.Text == "2.29X LUCK", "Render the single-line Luck before switching to the catch")
 	local bite = {
 		catchChanceDenominator = 100,
 		revealChanceDenominator = 482,
@@ -778,16 +829,55 @@ do
 	assert(info.chance.root.Visible and info.chance.root:FindFirstChild("Word") == nil)
 	assert(not info.reveal.Visible and not info.rarityRow.Visible)
 	info:Update(21.5, bite)
-	assert(info.chance.value.Text == "1 in 482")
+	assert(not info.luck.Visible and info.chance.value.Text == "1 in 482",
+		"Switch from Luck to the ordinary catch denominator without its prefix")
 	assert(info.reveal.Visible and not info.rarityRow.Visible)
 	assert(info.rarityRow.LayoutOrder == 4 and info.rarityRow.children.Label.Text == "original text")
 
 	local event = table.clone(bite)
 	event.revealChanceDenominator, event.castCatchProbability = nil, nil
+	owner.revealDenominatorMultiplier = 2048
 	info:Update(22, event)
-	assert(info.chance.value.Text == "1 in 100")
+	assert(info.chance.value.Text == "1 in 100", "Keep the original denominator for event and guided catches")
 	assert(not info.rarityRow.Visible)
 	info:Destroy()
+end
+
+do
+	local info, owner = fixture()
+	local regular, regularOwner = fixture()
+	owner.revealDenominatorMultiplier = 2048
+	local bite = {
+		catchChanceDenominator = 5,
+		revealChanceDenominator = 548,
+		fishConfig = item,
+		catchWeight = 10,
+		timeline = {
+			phase = "Lifting", startedAt = 20, struggleTime = 3,
+			liftTiming = { landAt = 1.5, riseEnd = 0.4 },
+		},
+	}
+	info:Update(20, bite)
+	regular:Update(20, bite)
+	info:Update(21, bite)
+	regular:Update(21, bite)
+	local shown = tonumber(info.chance.value.Text:match("^1 in (%d+)$"))
+	assert(shown and shown > regular.chance.number and shown < 1122304, "Roll toward the bigger target")
+	assert(info.chance.value.UIGradient.Color == regular.chance.value.UIGradient.Color,
+		"Amplification must not change the rolling color")
+	assert(#owner.sounds == #regularOwner.sounds and owner.sounds[#owner.sounds].pitch == regularOwner.sounds[#regularOwner.sounds].pitch,
+		"Amplification must not change the rolling sound")
+	info:Update(21.5, bite)
+	regular:Update(21.5, bite)
+	assert(info.chance.value.Text == "1 in 1122304", "Lock at the amplified denominator")
+	assert(info.chance.burstColor == regular.chance.burstColor, "Keep the original reveal color")
+	assert(bite.revealChanceDenominator == 548 and bite.catchChanceDenominator == 5, "Display must not overwrite catch data")
+	local egg = table.clone(bite)
+	egg.isEgg = true
+	info:Update(22, egg)
+	assert(not info.chance.root.Visible, "Eggs do not show a catch denominator")
+	info:Destroy()
+	regular:Destroy()
 end
 
 do

@@ -56,10 +56,10 @@ local function near(a, b)
 end
 
 local rayProfiles = {
-	Common = { count = 8, speed = 18, size = 1.58, opacity = 0.34 },
-	Epic = { count = 14, speed = 30, size = 1.82, opacity = 0.46 },
-	Legendary = { count = 16, speed = 34, size = 1.90, opacity = 0.50 },
-	Mythic = { count = 18, speed = 38, size = 1.98, opacity = 0.54 },
+	Common = { count = 8, speed = 18, size = 1.72, opacity = 0.70 },
+	Epic = { count = 14, speed = 30, size = 1.96, opacity = 0.772 },
+	Legendary = { count = 16, speed = 34, size = 2.04, opacity = 0.796 },
+	Mythic = { count = 18, speed = 38, size = 2.12, opacity = 0.82 },
 }
 
 local ok, err = xpcall(function()
@@ -81,6 +81,8 @@ local ok, err = xpcall(function()
 		frame(owner, landing + 0.01)
 		local effect = assert(bite.showcaseVFX, "Reveal did not create colored outline")
 		local backlight = assert(bite.showcaseBacklight, "Reveal did not create backlight")
+		assert(backlight.billboard:GetAttribute("FishingBillboardExempt") == true,
+			"Fishing controllers will keep the reveal backlight hidden as a scene billboard")
 		local confettiCanvas = assert(Confetti.findCanvas(owner.gui), "Existing reveal celebration disappeared")
 		assert(owner.gui.RevealInfo.Visible and #confettiCanvas:GetChildren() > 0, "Fish name and first confetti batch are out of sync")
 		if storage.VFX.AnimalRoller:FindFirstChild(case[1]) then
@@ -90,7 +92,7 @@ local ok, err = xpcall(function()
 		local rarityColor = Presentation.GetColor(case[1])
 		local nameGradient = assert(owner.info.name:FindFirstChildOfClass("UIGradient"), "Missing fish name gradient")
 		assert(nameGradient.Color == Presentation.GetTemplate(case[1]).Color
-			and backlight.rays[1].BackgroundColor3 == rarityColor, "Backlight differs from fish name palette")
+			and backlight.rays[1].ImageColor3 == rarityColor, "Backlight differs from fish name palette")
 		local expectedRings = if table.find({ "Legendary", "Mythic", "Exclusive", "Event" }, case[1]) then 2 else 0
 		assert(#backlight.rings == expectedRings, "Wrong ring eligibility")
 		local profile = rayProfiles[case[1]]
@@ -226,7 +228,7 @@ local ok, err = xpcall(function()
 	assert(#backlight.anchor:GetDescendants() == instanceCount and bite.showcaseBacklight == backlight,
 		"Repeated rings created new instances")
 	near(backlight.rotor.Rotation, ((14 * 0.72 + 0.65) * backlight.speed) % 360)
-	near(backlight.rays[1].BackgroundTransparency, 1 - backlight.opacity)
+	near(backlight.rays[1].ImageTransparency, 1 - backlight.opacity)
 	owner:Destroy()
 	assert(not backlight.anchor.Parent and not bite.showcaseBacklight, "Early exit leaked the backlight")
 	owner, bite = create("GreenSeahorse", "Common")
