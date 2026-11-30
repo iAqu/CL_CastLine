@@ -89,6 +89,15 @@ local function getHeldTool(): Tool?
 	return character and character:FindFirstChildOfClass("Tool")
 end
 
+local function getHeldFishPivot(tool: Tool): CFrame?
+	local handle = tool:FindFirstChild("Handle")
+	local offset = tool:GetAttribute(ItemToolUtil.VISUAL_PIVOT_OFFSET_ATTRIBUTE)
+	if handle and handle:IsA("BasePart") and typeof(offset) == "CFrame" then
+		return handle.CFrame * offset
+	end
+	return nil
+end
+
 local function getRoot(): BasePart?
 	local character = LOCAL_PLAYER.Character
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -182,7 +191,14 @@ function PlotFishController:KnitStart()
 		if requestInFlight then
 			return
 		end
-		local placement = { plot = getLocalPlot(), expires = Workspace:GetServerTimeNow() + 4 }
+		local held = getHeldTool()
+		local tool = if held and ItemToolUtil.GetInstanceId(held) == uid then held else nil
+		local placement = {
+			plot = getLocalPlot(),
+			expires = Workspace:GetServerTimeNow() + 4,
+			tool = tool,
+			origin = if tool then getHeldFishPivot(tool) else nil,
+		}
 		placements[uid] = placement
 		request(callback, fallback, function(response)
 			if placements[uid] == placement and typeof(response.position) == "Vector3" then
@@ -240,7 +256,7 @@ function PlotFishController:KnitStart()
 		return true
 	end
 
-	local function addDisplay(fish, plot, boundary, ownerId, now)
+	local function addDisplay(fish, plot, boundary, ownerId, now, entry)
 		if not fish:IsA("Configuration") then
 			return
 		end
@@ -249,13 +265,6 @@ function PlotFishController:KnitStart()
 		local started = fish:GetAttribute("StartedAt")
 		local move = PlotFishMotion.Decode(fish:GetAttribute(PlotFishMotion.MOVE_ATTRIBUTE))
 		if not item or typeof(weight) ~= "number" or typeof(started) ~= "number" or not move then
-			return
-		end
-		local entry = if ownerId == LOCAL_PLAYER.UserId then placements[fish.Name] else nil
-		if entry and entry.plot ~= plot then
-			entry = nil
-		end
-		if entry and not entry.position then
 			return
 		end
 		local mutationId = MutationDataUtil.NormalizeMutationId(fish:GetAttribute("MutationId"))
@@ -273,12 +282,17 @@ function PlotFishController:KnitStart()
 		if entry then
 			placements[fish.Name] = nil
 			entry.started = now
+			if entry.origin then
+				local startBody = entry.origin * bodyToPivot:Inverse()
+				entry.arc = PlotFishMotion.CreateThrow(boundary, startBody, entry.position, geometry.bottom)
+			end
 			entry.ring = preview:Clone()
 			entry.ring.Name = "FishEntryRing"
 			entry.ring.CFrame = CFrame.new(entry.position) * boundary.CFrame.Rotation * CFrame.Angles(0, 0, math.pi * 0.5)
 			entry.ring.Transparency = 0.35
 			entry.ring.Parent = plot
-			pose = PlotFishMotion.SampleEntry(boundary, entry.position, pose, geometry.radius, geometry.bottom, 0)
+			pose = if entry.arc then entry.arc.origin
+				else PlotFishMotion.SampleEntry(boundary, entry.position, pose, geometry.radius, geometry.bottom, 0)
 		end
 		model:PivotTo(pose * bodyToPivot)
 		if ownerId == LOCAL_PLAYER.UserId then
@@ -352,11 +366,6 @@ function PlotFishController:KnitStart()
 	end
 
 	local function reconcileDisplays(now)
-		for uid, placement in placements do
-			if now >= placement.expires then
-				placements[uid] = nil
-			end
-		end
 		local areas = Workspace:FindFirstChild("Areas")
 		plotRoot = areas and areas:FindFirstChild("Plot")
 		local present = {}
@@ -382,7 +391,8 @@ function PlotFishController:KnitStart()
 					removeDisplay(fish)
 					display = nil
 				end
-				if not display then
+				local placement = if ownerId == LOCAL_PLAYER.UserId then placements[fish.Name] else nil
+				if not display and (not placement or placement.plot ~= plot) then
 					addDisplay(fish, plot, boundary, ownerId, now)
 				end
 			end
@@ -424,6 +434,25 @@ function PlotFishController:KnitStart()
 
 	RunService.RenderStepped:Connect(function()
 		local now = Workspace:GetServerTimeNow()
+		local held = getHeldTool()
+		for uid, placement in placements do
+			if now >= placement.expires then
+				placements[uid] = nil
+			elseif held and held == placement.tool then
+				placement.origin = getHeldFishPivot(held) or placement.origin
+			elseif placement.position then
+				local plot = placement.plot
+				local ownerId = LOCAL_PLAYER.UserId
+				local folder = plot and plot:IsDescendantOf(Workspace) and plot:FindFirstChild(PlotFishMotion.FOLDER_NAME)
+				if folder and folder:GetAttribute("OwnerUserId") == ownerId and plot:GetAttribute("OwnerUserId") == ownerId then
+					local fish = folder:FindFirstChild(uid)
+					local boundary = PlotFishMotion.GetBoundary(plot)
+					if fish and boundary and not displays[fish] then
+						addDisplay(fish, plot, boundary, ownerId, now, placement)
+					end
+				end
+			end
+		end
 		for index = #ripples, 1, -1 do
 			local ripple = ripples[index]
 			if FishingWaterEffects.UpdateRipple(ripple, now, ripple.position.Y) then
@@ -437,7 +466,8 @@ function PlotFishController:KnitStart()
 			local entry = display.entry
 			if entry then
 				local elapsed = now - entry.started
-				local contact = PlotFishMotion.ENTRY_CONTACT
+				local contact = if entry.arc then entry.arc.duration else PlotFishMotion.ENTRY_CONTACT
+				local settleElapsed = elapsed - contact + PlotFishMotion.ENTRY_CONTACT
 				local squeeze = math.clamp(elapsed / contact, 0, 1)
 				entry.ring.Size = Vector3.new(0.04, 1.5 - squeeze * 1.0, 1.5 - squeeze * 1.0)
 				entry.ring.Transparency = 0.35 + squeeze * 0.65
@@ -452,13 +482,16 @@ function PlotFishController:KnitStart()
 						display.playIncome()
 					end
 				end
-				if elapsed >= PlotFishMotion.ENTRY_DURATION then
+				if settleElapsed >= PlotFishMotion.ENTRY_DURATION then
 					entry.ring:Destroy()
 					display.entry = nil
+				elseif entry.arc and elapsed < contact then
+					pose = PlotFishMotion.SampleThrow(entry.arc, pose.Rotation, elapsed)
+					bank = 0
 				else
-					pose = PlotFishMotion.SampleEntry(display.boundary, entry.position, pose, display.radius, display.bottom, elapsed)
+					pose = PlotFishMotion.SampleEntry(display.boundary, entry.position, pose, display.radius, display.bottom, settleElapsed)
 					kick = math.max(kick, math.sin(math.pi * math.clamp((elapsed - contact) / 0.25, 0, 1)))
-					bank *= math.clamp((elapsed - contact) / (PlotFishMotion.ENTRY_DURATION - contact), 0, 1)
+					bank *= math.clamp((elapsed - contact) / (PlotFishMotion.ENTRY_DURATION - PlotFishMotion.ENTRY_CONTACT), 0, 1)
 				end
 			end
 			display.model:PivotTo(PlotFishMotion.DisplayPose(pose, bank, display.uprightSwimmer) * display.bodyToPivot)
@@ -468,7 +501,6 @@ function PlotFishController:KnitStart()
 			display.animation:Update("Holding", display.started, now, nil, math.min(1, swimWeight + 0.35 * kick))
 		end
 
-		local held = getHeldTool()
 		if not held then
 			if preview.Transparency ~= 1 then
 				preview.Transparency = 1

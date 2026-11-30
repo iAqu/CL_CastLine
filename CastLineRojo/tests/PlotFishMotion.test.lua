@@ -35,7 +35,10 @@ local function frame(position, yaw)
 	local cosine, sine = math.cos(yaw), math.sin(yaw)
 	local result = { Position = position, LookVector = vector.new(-sine, 0, -cosine) }
 	result.UpVector = vector.new(0, 1, 0)
-	result.Rotation = { Position = vector.zero, LookVector = result.LookVector }
+	result.Rotation = { Position = vector.zero, LookVector = result.LookVector, Yaw = yaw }
+	function result.Rotation:Lerp(other, alpha)
+		return frame(vector.zero, yaw + (other.Yaw - yaw) * alpha).Rotation
+	end
 	function result:VectorToObjectSpace(v)
 		return vector.new(v.X * cosine - v.Z * sine, v.Y, v.X * sine + v.Z * cosine)
 	end
@@ -537,5 +540,36 @@ expectVector(contact.Position, edgePoint + vector.new(0, -bottom, 0), "The belly
 local settled = motion.SampleEntry(floatBoundary, edgePoint, facing, 6, bottom, motion.ENTRY_DURATION)
 expectVector(settled.Position, facing.Position, "The entry ends exactly on the current swim pose")
 expectVector(settled.LookVector, facing.LookVector, "The entry hands off the swim heading")
+
+do
+	local hand = frame(edgePoint + vector.new(8, 5, 0), -0.8)
+	local arc = motion.CreateThrow(floatBoundary, hand, edgePoint, bottom)
+	local release = motion.SampleThrow(arc, facing.Rotation, 0)
+	local middle = motion.SampleThrow(arc, facing.Rotation, arc.duration * 0.5)
+	local impact = motion.SampleThrow(arc, facing.Rotation, arc.duration)
+	expectVector(release.Position, hand.Position, "The throw begins at the held fish position")
+	expectVector(release.LookVector, hand.LookVector, "The throw begins with the held fish orientation")
+	expectHorizontal(middle.Position, hand.Position:Lerp(impact.Position, 0.5), "The throw advances linearly on the ground plane")
+	assert(middle.Position.Y > math.max(hand.Position.Y, impact.Position.Y), "The fish visibly rises above both endpoints")
+	expectVector(impact.Position, contact.Position, "The throw ends where the existing entry touches the water")
+	expectVector(impact.LookVector, contact.LookVector, "The throw joins the existing entry orientation")
+end
+
+do
+	local near = motion.CreateThrow(floatBoundary, frame(edgePoint, 0), edgePoint, 0)
+	local far = motion.CreateThrow(floatBoundary, frame(edgePoint + vector.new(100, 0, 0), 0), edgePoint, 0)
+	assert(near.duration == 0.45 and far.duration == 0.75, "Flight time stays bounded for all distances")
+	assert(motion.SampleThrow(near, facing.Rotation, near.duration * 0.5).Position.Y > edgePoint.Y,
+		"Throwing directly above the target still shows lift")
+
+	for _, height in { -18, 18 } do
+		local hand = frame(edgePoint + vector.new(0, height, 0), 0)
+		local arc = motion.CreateThrow(floatBoundary, hand, edgePoint, 0)
+		local firstStep = motion.SampleThrow(arc, facing.Rotation, arc.duration * 0.01)
+		local lastStep = motion.SampleThrow(arc, facing.Rotation, arc.duration * 0.99)
+		assert(firstStep.Position.Y > hand.Position.Y and lastStep.Position.Y > edgePoint.Y,
+			"The fish launches upward and lands downward across a height difference")
+	end
+end
 
 print("PlotFishMotion.test.lua passed")

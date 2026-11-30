@@ -10,8 +10,8 @@ local RING_PERIOD = 0.72
 local RING_INTERVAL = 0.18
 local RING_DURATION = 0.62
 local RING_RARITY = RarityConfig.Get("Legendary").Index
-local MIN_RAY_VIEWPORT_FRACTION = 0.18
-local MAX_RING_VIEWPORT_FRACTION = 0.58
+local SMALL_RAY_VIEWPORT_FRACTION = 0.18
+local SMALL_RAY_SCALE = 0.2
 local RAY_TRANSPARENCY = NumberSequence.new({
 	NumberSequenceKeypoint.new(0, 1),
 	NumberSequenceKeypoint.new(0.25, 0.18),
@@ -69,43 +69,32 @@ local function addRing(parent, color)
 	return { frame = ring, stroke = stroke }
 end
 
-local function projectBounds(camera, fish, shortSide)
+local function fitBehindFish(camera, fish)
 	local box, size = fish:GetBoundingBox()
 	local cameraFrame = camera.CFrame
-	local fromCamera = box.Position - cameraFrame.Position
-	local centerDepth = fromCamera:Dot(cameraFrame.LookVector)
+	local relative = cameraFrame:ToObjectSpace(box)
+	local centerDepth = -relative.Position.Z
 	if centerDepth <= 0.1 then
 		return nil
 	end
-	local half = size * 0.5
-	local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
-	local farDepth = 0
-	local intersectsNearPlane = false
-	for _, x in { -half.X, half.X } do
-		for _, y in { -half.Y, half.Y } do
-			for _, z in { -half.Z, half.Z } do
-				local point = camera:WorldToViewportPoint(box:PointToWorldSpace(Vector3.new(x, y, z)))
-				farDepth = math.max(farDepth, point.Z)
-				if point.Z <= 0.1 then
-					intersectsNearPlane = true
-				else
-					minX, minY = math.min(minX, point.X), math.min(minY, point.Y)
-					maxX, maxY = math.max(maxX, point.X), math.max(maxY, point.Y)
-				end
-			end
-		end
-	end
 
-	-- Moving along this ray preserves the screen center while putting the whole fish in front.
-	local anchorPosition = cameraFrame.Position + fromCamera * ((farDepth + 0.1) / centerDepth)
+	-- Measure at the fish's center plane so an off-screen corner cannot distort its size.
+	local right, up, look = relative.RightVector, relative.UpVector, relative.LookVector
+	local width = math.abs(right.X) * size.X + math.abs(up.X) * size.Y + math.abs(look.X) * size.Z
+	local height = math.abs(right.Y) * size.X + math.abs(up.Y) * size.Y + math.abs(look.Y) * size.Z
+	local depth = math.abs(right.Z) * size.X + math.abs(up.Z) * size.Y + math.abs(look.Z) * size.Z
+	-- Compensate for placing the billboard farther away along the same sight line.
+	local depthRatio = (centerDepth + depth * 0.5 + 0.1) / centerDepth
+	local anchorPosition = cameraFrame:PointToWorldSpace(relative.Position * depthRatio)
 	local anchorPixel = camera:WorldToViewportPoint(anchorPosition)
 	local unitPixel = camera:WorldToViewportPoint(anchorPosition + cameraFrame.RightVector)
 	local pixelsPerStud = (unitPixel - anchorPixel).Magnitude
 	if pixelsPerStud <= 0 then
 		return nil
 	end
-	local fishPixels = if intersectsNearPlane then shortSide else math.max(maxX - minX, maxY - minY)
-	return anchorPosition, fishPixels, pixelsPerStud
+	local rayBodyDiameter = math.max(width, height) * depthRatio
+	local ringBodyDiameter = math.sqrt(width * height) * depthRatio
+	return anchorPosition, rayBodyDiameter, ringBodyDiameter, pixelsPerStud
 end
 
 function Backlight.new(bite, now)
@@ -150,7 +139,6 @@ function Backlight.new(bite, now)
 		startedAt = now,
 		speed = 18 + 4 * level,
 		sizeRatio = 1.58 + 0.08 * level,
-		maxRayViewportFraction = 0.60 + 0.02 * math.min(level, 5),
 		opacity = math.min(0.34 + 0.04 * level, 0.78),
 		ringSizeRatio = 1.4 + 0.02 * level,
 	}, Backlight)
@@ -173,18 +161,16 @@ function Backlight:Update(now)
 		return true
 	end
 	local shortSide = math.min(viewport.X, viewport.Y)
-	local anchorPosition, fishPixels, pixelsPerStud = projectBounds(camera, self.fish, shortSide)
+	local anchorPosition, rayBodyDiameter, ringBodyDiameter, pixelsPerStud = fitBehindFish(camera, self.fish)
 	if not anchorPosition then
 		self.billboard.Enabled = false
 		return true
 	end
 
-	local rayDiameter = math.clamp(
-		fishPixels * self.sizeRatio,
-		shortSide * MIN_RAY_VIEWPORT_FRACTION,
-		shortSide * self.maxRayViewportFraction
-	)
-	local diameter = rayDiameter / pixelsPerStud
+	local rayDiameter = rayBodyDiameter * self.sizeRatio
+	local smallRayDiameter = shortSide * SMALL_RAY_VIEWPORT_FRACTION / pixelsPerStud
+	-- Keep small fish readable while their ray sizes still grow with the model.
+	local diameter = math.max(rayDiameter, smallRayDiameter + (rayDiameter - smallRayDiameter) * SMALL_RAY_SCALE)
 	local opening = easeOut(math.min(age / OPEN_TIME, 1))
 	local opacity = self.opacity * (0.44 + 0.56 * opening)
 	self.anchor.Position = anchorPosition
@@ -196,8 +182,7 @@ function Backlight:Update(now)
 	for _, ray in self.rays do
 		ray.BackgroundTransparency = 1 - opacity
 	end
-	-- The rings keep their own screen size when the rays grow to fill more of the view.
-	local ringScale = math.min(fishPixels * self.ringSizeRatio, shortSide * MAX_RING_VIEWPORT_FRACTION) / rayDiameter
+	local ringScale = ringBodyDiameter * self.ringSizeRatio / diameter
 	for index, ring in self.rings do
 		local ringAge = age - (index - 1) * RING_INTERVAL
 		local progress = (ringAge % RING_PERIOD) / RING_DURATION

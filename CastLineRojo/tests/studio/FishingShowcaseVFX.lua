@@ -190,6 +190,25 @@ local ok, err = xpcall(function()
 	camera.CFrame = CFrame.lookAt(bounds.Position - bounds.LookVector * (size.Z * 0.25), bounds.Position, bounds.UpVector)
 	backlight:Update(backlight.startedAt + 0.25)
 	assert(backlight.billboard.Enabled and backlight.rings[1].frame.Visible, "Near-plane clipping hid the backlight")
+	-- Compare the same pose and rarity at two sizes that used to hit the viewport cap.
+	local originalScale = bite.fish:GetScale()
+	local distance = math.max(size.X, size.Y) * 1.4 + 0.1
+	local function measureDiameters()
+		local fishBounds = bite.fish:GetBoundingBox()
+		camera.CFrame = CFrame.lookAt(fishBounds.Position - bounds.LookVector * distance, fishBounds.Position, bounds.UpVector)
+		backlight:Update(backlight.startedAt + 0.25)
+		local anchor = backlight.anchor.Position
+		local originPixel = camera:WorldToViewportPoint(anchor)
+		local unitPixel = camera:WorldToViewportPoint(anchor + camera.CFrame.RightVector)
+		local rayDiameter = backlight.billboard.Size.X.Scale * (unitPixel - originPixel).Magnitude
+		return rayDiameter, rayDiameter * backlight.rings[1].frame.Size.X.Scale
+	end
+	local smallRay, smallRing = measureDiameters()
+	bite.fish:ScaleTo(originalScale * 2)
+	local largeRay, largeRing = measureDiameters()
+	bite.fish:ScaleTo(originalScale)
+	assert(math.abs(largeRay / smallRay - 2) < 0.01, "Ray size stopped scaling with the fish")
+	assert(math.abs(largeRing / smallRing - 2) < 0.01, "Ring size stopped scaling with the fish")
 	camera.CFrame = showcaseCamera
 	local firstRing, secondRing = backlight.rings[1].frame, backlight.rings[2].frame
 	local instanceCount = #backlight.anchor:GetDescendants()

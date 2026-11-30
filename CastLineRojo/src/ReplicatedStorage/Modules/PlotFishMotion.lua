@@ -28,6 +28,13 @@ export type Move = {
 	swimming: boolean,
 }
 
+export type ThrowArc = {
+	origin: CFrame,
+	contact: Vector3,
+	duration: number,
+	height: number,
+}
+
 function PlotFishMotion.GetBoundary(plot: Instance): BasePart?
 	local ground = plot:FindFirstChild("Ground")
 	if ground and ground:IsA("BasePart") then
@@ -235,6 +242,27 @@ end
 function PlotFishMotion.DisplayPose(pose: CFrame, bank: number, uprightSwimmer: boolean): CFrame
 	local roll = if uprightSwimmer then bank * 0.5 else bank
 	return pose * CFrame.Angles(0, 0, roll)
+end
+
+function PlotFishMotion.CreateThrow(boundary: BasePart, origin: CFrame, position: Vector3, bottom: number): ThrowArc
+	local contact = position - boundary.CFrame.UpVector * bottom
+	local delta = contact - origin.Position
+	local distance = Vector2.new(delta.X, delta.Z).Magnitude
+	return {
+		origin = origin,
+		contact = contact,
+		duration = math.clamp(0.45 + distance / 40, 0.45, 0.75),
+		-- The extra height keeps the initial motion upward and the approach downward at different elevations.
+		height = math.min(1.5 + distance * 0.15, 6) + math.abs(delta.Y) * 0.25,
+	}
+end
+
+function PlotFishMotion.SampleThrow(arc: ThrowArc, contactRotation: CFrame, elapsed: number): CFrame
+	local alpha = math.clamp(elapsed / arc.duration, 0, 1)
+	local position = arc.origin.Position:Lerp(arc.contact, alpha)
+		+ Vector3.new(0, 4 * arc.height * alpha * (1 - alpha), 0)
+	local rotation = arc.origin.Rotation:Lerp(contactRotation, smooth(alpha))
+	return CFrame.new(position) * rotation
 end
 
 function PlotFishMotion.SampleEntry(boundary, position, swim, radius, bottom, elapsed)
