@@ -4,6 +4,7 @@ local RarityConfig = require(script.Parent.RarityConfig)
 
 local FishingRarityVFX = {}
 FishingRarityVFX.__index = FishingRarityVFX
+local RING_TEXTURE = "rbxassetid://11817698226"
 
 local function scaleSequence(sequence, scale)
 	local points = {}
@@ -58,7 +59,7 @@ function FishingRarityVFX:Update(now, position, diameter)
 	return true
 end
 
-function FishingRarityVFX.Play(owner, now, position, rarity, diameter, stage)
+function FishingRarityVFX.Play(owner, now, position, rarity, diameter, stage, useBacklightRings)
 	local name = RarityConfig.Get(rarity).Name
 	local vfx = ReplicatedStorage:FindFirstChild("VFX")
 	local folder = vfx and vfx:FindFirstChild("AnimalRoller")
@@ -90,6 +91,10 @@ function FishingRarityVFX.Play(owner, now, position, rarity, diameter, stage)
 			descendant.CanTouch, descendant.CanQuery = false, false
 		elseif descendant:IsA("ParticleEmitter") then
 			descendant.Enabled = false
+			-- The local catch reveal owns its concentric rings; exit and spectator bursts use the template.
+			if useBacklightRings and (descendant.Texture == RING_TEXTURE or descendant.Name == "CircleRing") then
+				continue
+			end
 			table.insert(self.particles, {
 				emitter = descendant,
 				size = descendant.Size,

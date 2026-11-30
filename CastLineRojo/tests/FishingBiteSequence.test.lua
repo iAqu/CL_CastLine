@@ -84,6 +84,58 @@ local Bite = assert(
 )()
 local settings = config.Bite
 
+-- Showcase fit and input use the same capture size and clock.
+do
+	local caughtAt = 10
+	local holdAt = caughtAt + 0.5
+	local doneAt = holdAt + 1
+	local wide = { X = 1600, Y = 900 }
+	local narrow = { X = 1200, Y = 900 }
+	local portrait = { X = 900, Y = 1600 }
+	local sequence = setmetatable({
+		owner = { options = {} },
+		timeline = {
+			phase = "Caught",
+			startedAt = caughtAt,
+			showcaseHold = settings.ShowcaseHold,
+			CanReturn = function(timeline, now) return now >= timeline.startedAt + timeline.showcaseHold end,
+		},
+		mouthOffset = { Magnitude = 0 },
+		catchScale = 2.5,
+		presentationRadius = math.sqrt(12),
+		presentationBounds = {
+			minimum = { X = -2, Y = -2, Z = -2 },
+			maximum = { X = 2, Y = 2, Z = 2 },
+		},
+	}, Bite)
+	local _, reference = sequence:GetShowcaseDistances(wide)
+	local margin = settings.ShowcasePadding * (1 + 1 / math.tan(math.rad(settings.ShowcaseFov * 0.5)))
+	local threshold = sequence.catchScale * (14 - margin) / (reference - margin)
+	sequence.catchScale = threshold
+	local near, far = sequence:GetShowcaseDistances(wide)
+	assert(near == 14 and far == near, "A fish exactly inside the closeup must not trigger a pullback")
+	assert(not sequence:CanReturn(holdAt - 0.01, wide) and sequence:CanReturn(holdAt, wide),
+		"A fish that fits must unlock when the closeup ends")
+
+	sequence.catchScale = threshold * 1.01
+	near, far = sequence:GetShowcaseDistances(narrow)
+	assert(near == 14 and far > near, "Fish capture scale did not affect showcase fit")
+	assert(not sequence:CanReturn(holdAt, narrow) and not sequence:CanReturn(doneAt - 0.01, narrow),
+		"A fish that needs pullback must wait for the full reveal")
+	assert(sequence:CanReturn(doneAt, narrow), "The completed reveal must unlock continue")
+
+	sequence.catchScale = 10
+	near, far = sequence:GetShowcaseDistances(wide)
+	local portraitNear, portraitFar = sequence:GetShowcaseDistances(portrait)
+	assert(near > 14 and near == portraitNear and portraitFar > far, "Large fish safety or viewport fit failed")
+
+	sequence.owner.options.presentCaught = function() end
+	assert(sequence:CanReturn(holdAt, wide), "Dedicated tutorial showcase must keep its previous hold")
+	sequence.owner.options.presentCaught = nil
+	sequence.isEgg = true
+	assert(sequence:CanReturn(holdAt, wide), "Egg showcase must follow its own timeline")
+end
+
 -- 高游速不能把可读动作压缩到一两帧；同一输入仍使用同一绝对时钟。
 do
 	local rng = {
@@ -1001,9 +1053,8 @@ do
 	egg:Advance(1)
 	assert(math.abs(fish.endsAt - 2.55) < 1e-9 and egg.endsAt == 3)
 	local fishCaught, eggCaught = fish.endsAt, egg.endsAt
-	assert(not fish:CanReturn(fishCaught + 0.5), "Keep fish on display beyond the previous hold")
-	assert(not fish:CanReturn(fishCaught + settings.ShowcaseHold - 0.001))
-	assert(fish:CanReturn(fishCaught + settings.ShowcaseHold))
+	assert(not fish:CanReturn(fishCaught + 0.499) and fish:CanReturn(fishCaught + 0.5),
+		"Unlock the fish showcase after half a second")
 	assert(not egg:CanReturn(eggCaught + 0.499) and egg:CanReturn(eggCaught + 0.5),
 		"Keep the egg's existing result timing")
 end

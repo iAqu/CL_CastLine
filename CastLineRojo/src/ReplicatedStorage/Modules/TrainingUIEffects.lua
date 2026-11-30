@@ -4,6 +4,8 @@ local EffectUtil = require(script.Parent.EffectUtil)
 local SoundHelper = require(script.Parent.SoundHelper)
 local NumberUtil = require(script.Parent.NumberUtil)
 local UiConfettiUtil = require(script.Parent.UiConfettiUtil)
+local BonusAura = require(script.Parent.TrainingBonusAura)
+local BonusTheme = require(script.Parent.TrainingBonusTheme)
 local LEVEL_UP_CANNON_OPTIONS = { startDelay = 0.12, zIndex = 0 }
 local Effects = {}
 Effects.__index = Effects
@@ -30,7 +32,7 @@ function Effects:_tween(object, info, properties)
 	return tween
 end
 
-function Effects:SetFill(ratio, instant)
+function Effects:SetFill(ratio, instant, duration)
 	if not instant and ratio == self.fillTarget then
 		return
 	end
@@ -43,7 +45,7 @@ function Effects:SetFill(ratio, instant)
 	if instant then
 		fill.Size = UDim2.fromScale(ratio, 1)
 	else
-		self.fillTween = self:_tween(fill, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		self.fillTween = self:_tween(fill, TweenInfo.new(duration or 0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
 			Size = UDim2.fromScale(ratio, 1),
 		})
 	end
@@ -88,6 +90,10 @@ function Effects:_popup(template, root, value, offset, direction, duration)
 			StudsOffsetWorldSpace = offset + direction,
 		}),
 	}
+	if template == "XpPopup" then
+		label.Rotation = self.random:NextNumber(-3, 3)
+		table.insert(popupTweens, self:_tween(label, TweenInfo.new(0.20, Enum.EasingStyle.Quad), { Rotation = 0 }))
+	end
 	popup.Destroying:Once(function()
 		for _, tween in ipairs(popupTweens) do
 			tween:Cancel()
@@ -122,6 +128,40 @@ function Effects:Rep(amount, root, accent)
 	if popup and accent then
 		popup.Text.TextColor3 = accent
 	end
+	local stroke = Instance.new("UIStroke")
+	stroke.Name, stroke.ApplyStrokeMode = "TrainingRepEdge", Enum.ApplyStrokeMode.Border
+	stroke.Color, stroke.Thickness, stroke.Transparency = accent or Color3.fromRGB(218, 251, 255), 2, 0.38
+	stroke.Parent = self.gui.XPBar.Track
+	self:_tween(stroke, TweenInfo.new(0.14), { Transparency = 1 })
+	self:_expire(stroke, 0.14)
+end
+
+function Effects:RepImpact(barbell)
+	if self.bonusCharacter then
+		return
+	end
+	local glow = Instance.new("Highlight")
+	glow.Name, glow.Adornee = "TrainingRepImpact", barbell
+	glow.DepthMode = Enum.HighlightDepthMode.Occluded
+	glow.FillColor = Color3.fromRGB(231, 243, 255)
+	glow.OutlineTransparency, glow.FillTransparency = 1, 0.68
+	glow.Parent = barbell
+	self:_tween(glow, TweenInfo.new(0.12), { FillTransparency = 1 })
+	self:_expire(glow, 0.12)
+end
+
+function Effects:_updateBonusEdge(now)
+	local glow = self.bonusEdge
+	if not glow then
+		return
+	end
+	if now >= self.bonusEdgeEndsAt then
+		self.bonusEdge = nil
+		self:_tween(glow, TweenInfo.new(0.15), { Transparency = 1 })
+		self:_expire(glow, 0.15)
+	else
+		glow.Transparency = 0.60 + 0.09 * math.cos(now * math.pi * 2)
+	end
 end
 
 function Effects:_clearBonusCharacter()
@@ -130,6 +170,9 @@ function Effects:_clearBonusCharacter()
 		return
 	end
 	self.bonusCharacter = nil
+	if visual.aura then
+		visual.aura:Destroy()
+	end
 	if visual.baseScale and visual.character.Parent then
 		visual.character:ScaleTo(visual.baseScale)
 	end
@@ -137,12 +180,16 @@ function Effects:_clearBonusCharacter()
 end
 
 function Effects:UpdateBonusCharacter()
+	if not self.bonusCharacter and not self.bonusEdge then
+		return
+	end
+	local now = workspace:GetServerTimeNow()
+	self:_updateBonusEdge(now)
 	local visual = self.bonusCharacter
 	if not visual then
 		return
 	end
-	local now = workspace:GetServerTimeNow()
-	if now >= visual.endsAt or not visual.character.Parent then
+	if now >= visual.endsAt or not visual.character.Parent or visual.humanoid.Health <= 0 then
 		self:_clearBonusCharacter()
 		return
 	end
@@ -167,17 +214,27 @@ function Effects:UpdateBonusCharacter()
 	end
 
 	local wave = 0.5 + 0.5 * math.cos(elapsed * 2 * math.pi / 1.05)
-	local fade = math.clamp((visual.endsAt - now) / 0.22, 0, 1)
-	visual.highlight.FillTransparency = 1 - fade * (0.05 + 0.13 * wave)
-	visual.highlight.OutlineTransparency = 1 - fade * (0.34 + 0.55 * wave)
+	local impact = 1 - math.clamp((elapsed - 0.045) / 0.22, 0, 1)
+	impact *= impact
+	visual.highlight.FillTransparency = 0.60 - 0.10 * wave - 0.24 * impact
+	visual.highlight.OutlineTransparency = 0.42 - 0.14 * wave - 0.20 * impact
 end
 
 function Effects:Bonus(root, endsAt)
 	self:_clearBonusCharacter()
+	if self.bonusEdge then
+		self.bonusEdge:Destroy()
+	end
+	local glow = Instance.new("UIStroke")
+	glow.Name, glow.ApplyStrokeMode = "TrainingBonusEdge", Enum.ApplyStrokeMode.Border
+	glow.Color, glow.Transparency, glow.Thickness = BonusTheme.Accent, 0.6, 2.5
+	glow.Parent = self.gui.XPBar.Track
+	self:_trackUntilDestroyed(glow)
+	self.bonusEdge, self.bonusEdgeEndsAt = glow, endsAt
 	local flash = Instance.new("Frame")
 	flash.Name = "TrainingBonusFlash"
 	flash.Size = UDim2.fromScale(1, 1)
-	flash.BackgroundColor3 = Color3.fromRGB(255, 220, 90)
+	flash.BackgroundColor3 = BonusTheme.Accent
 	flash.BackgroundTransparency = 0.28
 	flash.BorderSizePixel = 0
 	flash.ZIndex = 8
@@ -190,18 +247,21 @@ function Effects:Bonus(root, endsAt)
 	self:_expire(flash, 0.25)
 
 	local character = root and root.Parent
-	if character then
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if humanoid and humanoid.Health > 0 then
 		local highlight = Instance.new("Highlight")
 		highlight.Name = "TrainingBonusHighlight"
 		highlight.Adornee = character
 		highlight.DepthMode = Enum.HighlightDepthMode.Occluded
-		highlight.FillColor = Color3.fromRGB(255, 220, 90)
-		highlight.FillTransparency = 0.82
-		highlight.OutlineColor = Color3.fromRGB(255, 242, 170)
-		highlight.OutlineTransparency = 0.11
+		highlight.FillColor = BonusTheme.Accent
+		highlight.FillTransparency = 0.26
+		highlight.OutlineColor = BonusTheme.CharacterOutline
+		highlight.OutlineTransparency = 0.08
 		-- The locked avatar already contains its welded barbell, so scale both together from the original baseline.
 		self.bonusCharacter = {
 			character = character,
+			humanoid = humanoid,
+			aura = BonusAura.Mount(character, root, humanoid),
 			highlight = highlight,
 			startedAt = workspace:GetServerTimeNow(),
 			endsAt = endsAt,
@@ -287,6 +347,7 @@ end
 
 function Effects:Clear()
 	self:_clearBonusCharacter()
+	self.bonusEdge, self.bonusEdgeEndsAt = nil, nil
 	UiConfettiUtil.clear(self.gui)
 	UiConfettiUtil.clear(self.gui.Effects)
 	local tweens, objects = self.tweens, self.objects

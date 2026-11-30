@@ -403,7 +403,9 @@ function Service:_step(player, dt)
 	if reps > 0 then
 		state.elapsed -= reps * Config.RepInterval
 		local multiplier = Progress.GetMultiplier(state.data)
-		local xp = Items[state.training.TrainingID].XpPerRep * multiplier * (reps + countBonusReps(state, now, reps))
+		local boostedReps = countBonusReps(state, now, reps)
+		local weightedReps = reps + boostedReps * (Config.BonusMultiplier - 1)
+		local xp = Items[state.training.TrainingID].XpPerRep * multiplier * weightedReps
 		local gained = Progress.Advance(state.training, xp, Levels)
 		if gained > 0 then
 			Analytics:Growth(player, "CL_TrainingLevelUp_v1", gained, state.training.TrainingID,
@@ -541,7 +543,7 @@ function Service.Client:ClaimBonus(player, offerId)
 	state.bonusStartedAt = now
 	state.bonusActive = { id = offer.id, endsAt = now + Config.BonusActiveSeconds }
 	if state.track then
-		state.track:AdjustSpeed(2)
+		state.track:AdjustSpeed(Config.BonusMultiplier)
 	end
 	service:_publish(player)
 	return service:GetSnapshot(player)

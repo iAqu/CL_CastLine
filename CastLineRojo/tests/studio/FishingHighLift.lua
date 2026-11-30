@@ -1,4 +1,4 @@
--- Studio Client：真实鱼体与音画副本，多尺寸、多帧率、横竖屏取景及退出清理。
+-- Studio Client：真实鱼体与音画副本，多尺寸、多帧率、横屏取景及退出清理。
 local storage = game:GetService("ReplicatedStorage")
 local Cast = require(storage.Modules.FishingCastSequence)
 local Bite = require(storage.Modules.FishingBiteSequence)
@@ -32,7 +32,7 @@ local function cleanup()
 		folder = nil
 	end
 end
-local function run(template, maximum, fps)
+local function run(template, maximum, fps, borderline)
 	folder = Instance.new("Folder")
 	folder.Name, folder.Parent = "_FishingHighLiftQA", workspace
 	local bait = Instance.new("Part")
@@ -97,6 +97,20 @@ local function run(template, maximum, fps)
 	)
 	owner.bite = active
 	active:SetCaughtWeight(if maximum then 1e12 else 1)
+	if borderline then
+		local viewport = Vector2.new(1600, 900)
+		local low, high = 0, active.catchScale * 30 / active:GetShowcaseRadius()
+		for _ = 1, 24 do
+			active.catchScale = (low + high) * 0.5
+			local near, far = active:GetShowcaseDistances(viewport)
+			if far - near < 0.25 then
+				low = active.catchScale
+			else
+				high = active.catchScale
+			end
+		end
+		active.rawCatchScale = active.catchScale
+	end
 	local timing = active:GetLiftTiming()
 	active.timeline:_enter("Lifting", 100, timing.duration)
 	local deadline = os.clock() + 10
@@ -152,19 +166,49 @@ local function run(template, maximum, fps)
 	)
 	assert(#waterBursts == 1 and #impulses == 2, "Water burst or camera impulses repeated")
 	assert(waterBursts[1] == math.clamp(frozen / 12, 1, 3), "Wrong size-scaled splash")
+	local actualHoldAt = active.timeline.startedAt + Config.Bite.ShowcaseHold
+	for _, offset in { -0.01, 0, 0.5, Config.Bite.FishLift.CameraShowcasePullbackTime } do
+		active:Update(actualHoldAt + offset, true)
+		assert(owner.continueLabel.Visible == owner:CanReturn(actualHoldAt + offset),
+			"Continue prompt and input disagreed")
+	end
 	local before = #impulses
 	active:Update(110, true)
 	assert(#impulses == before, "Stale update replayed feedback")
-	local size = math.max(active.halfLength * 2, active.bodyWidth) * active.catchScale
-	local distance = 24 + math.clamp((size - 6) * 0.3, 0, 8)
 	local bounds = template:GetBoundingBox()
 	local centerOffset = template.PrimaryPart.CFrame:PointToObjectSpace(bounds.Position)
 	local settled = active:_liftFrame(timing.duration, target)
 	local center = settled:PointToWorldSpace(centerOffset * active.catchScale)
 	local framing = {}
-	for _, viewport in { Vector2.new(390, 844), Vector2.new(844, 390) } do
+	for _, viewport in { Vector2.new(1600, 900), Vector2.new(1200, 900) } do
 		local view = { ViewportSize = viewport }
-		owner:_updateCamera(110, 1 / fps, view)
+		local settings = Config.Bite
+		local near, far = active:GetShowcaseDistances(viewport)
+		local caughtAt = active.timeline.startedAt
+		local holdAt = caughtAt + settings.ShowcaseHold
+		local finishAt = holdAt + settings.FishLift.CameraShowcasePullbackTime
+		if borderline then
+			assert(far - near >= 0.249 and (viewport.X ~= 1600 or far - near <= 0.251),
+				"Borderline fish did not exercise a small pullback")
+		elseif maximum then
+			assert(near > settings.FishLift.CameraShowcaseNearDistance and far > near, "Oversized fish did not require both protections")
+		end
+		local function checkAt(now, distance)
+			owner:_updateCamera(now, 1 / fps, view)
+			assert((view.CFrame.Position - (center - owner.forward * distance)).Magnitude < 0.01,
+				"Showcase eye moved off its expected path")
+			assert((view.Focus.Position - center).Magnitude < 0.01 and view.FieldOfView == settings.ShowcaseFov,
+				"Showcase changed its focus or field of view")
+		end
+		checkAt(caughtAt, near)
+		checkAt(holdAt, near)
+		assert(not active:CanReturn(holdAt - 0.01, viewport), "Continue opened before the closeup ended")
+		assert(active:CanReturn(holdAt, viewport) == (far == near), "The hold did not distinguish fish that fit")
+		checkAt((holdAt + finishAt) * 0.5, (near + far) * 0.5)
+		assert(active:CanReturn(finishAt - 0.01, viewport) == (far == near), "Continue opened during pullback")
+		checkAt(finishAt, far)
+		assert(active:CanReturn(finishAt, viewport), "Continue stayed locked after the fish was in frame")
+		checkAt(110, far)
 		active:Present(view.CFrame.Position)
 		local body = active.fish.PrimaryPart
 		local displayedCenter = body.CFrame:PointToWorldSpace(centerOffset * active.scale)
@@ -175,8 +219,6 @@ local function run(template, maximum, fps)
 		assert(halfHeight > 0, "Fish center is behind the showcase camera")
 		assert(math.abs(centerInView.X) <= halfWidth * 0.04 and math.abs(centerInView.Y) <= halfHeight * 0.04,
 			"Showcase missed the center of the posed fish")
-		assert((view.CFrame.Position - (center - owner.forward * distance)).Magnitude < 0.01,
-			"Showcase changed the settled eye")
 		local occupancy = 0
 		for x = -1, 1, 2 do
 			for y = -1, 1, 2 do
@@ -190,7 +232,8 @@ local function run(template, maximum, fps)
 				end
 			end
 		end
-		table.insert(framing, occupancy)
+		assert(occupancy <= 1, "Fish clipped after the showcase pullback")
+		table.insert(framing, { near = near, far = far, occupancy = occupancy })
 	end
 	local audioFolder, fish = owner.fishAudio.folder, active.fish
 	local result = {
@@ -201,13 +244,11 @@ local function run(template, maximum, fps)
 		peak = active.liftPlan.peakHeight,
 		cues = cues,
 		lag = lagged,
-		distance = distance,
 		framing = framing,
 	}
 	cleanup()
 	assert(not audioFolder.Parent and not fish.Parent, "Exit left fish or audio objects alive")
 	table.insert(job.cases, result)
-	return framing
 end
 
 task.spawn(function()
@@ -228,23 +269,16 @@ task.spawn(function()
 				end
 			end
 		end
-		local normalFraming = {}
 		for _, case in ipairs({
 			{ smallest.model, false },
+			{ smallest.model, false, true },
 			{ longest.model, false },
 			{ widest.model, false },
 			{ longest.model, true },
 			{ storage.Models.Fish.Kraken, false },
 		}) do
 			for _, fps in ipairs({ 30, 60, 144 }) do
-				local framing = run(case[1], case[2], fps)
-				if case[2] then
-					for axis, occupancy in framing do
-						assert(occupancy > normalFraming[fps][axis], "Larger fish did not take up more screen space")
-					end
-				elseif case[1] == longest.model then
-					normalFraming[fps] = framing
-				end
+				run(case[1], case[2], fps, case[3])
 			end
 		end
 	end, debug.traceback)

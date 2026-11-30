@@ -33,8 +33,8 @@ function Effects.Update(effect, now)
 	end
 end
 
-function Effects.Ripple(self, startedAt, position, strength, now)
-	if not Config.WaterRipple.Enabled then
+function Effects.Ripple(self, startedAt, position, strength, now, waterY)
+	if waterY == nil and not Config.WaterRipple.Enabled then
 		return
 	end
 	local part = Instance.new("Part")
@@ -53,7 +53,7 @@ function Effects.Ripple(self, startedAt, position, strength, now)
 	stroke.Thickness, stroke.Color, stroke.Parent = 3, Color3.fromRGB(220, 250, 255), ring
 	local ripple =
 		{ part = part, gui = gui, stroke = stroke, started = startedAt, position = position, strength = strength }
-	local waterY = self:_waterTarget().Y
+	waterY = waterY or self:_waterTarget().Y
 	Effects.UpdateRipple(ripple, now or startedAt, waterY)
 	self.ripples = self.ripples or {}
 	table.insert(self.ripples, ripple)

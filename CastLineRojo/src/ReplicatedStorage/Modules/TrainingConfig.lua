@@ -1,5 +1,6 @@
 return {
 	RepInterval = 0.5,
+	BonusMultiplier = 3,
 	BonusMinDelay = 12,
 	BonusMaxDelay = 18,
 	BonusOfferSeconds = 5,

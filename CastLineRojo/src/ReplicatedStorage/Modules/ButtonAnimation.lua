@@ -16,6 +16,7 @@ local started = false
 local buttonConnections: { [GuiButton]: { RBXScriptConnection } } = {}
 local originalSizes: { [GuiButton]: UDim2 } = {}
 local mouseEnterScaleSizes: { [GuiButton]: number } = {}
+local pressButtons: { [GuiButton]: boolean } = {}
 
 local function connectButton(button: GuiButton, signal: RBXScriptSignal, callback: () -> ())
 	table.insert(buttonConnections[button], signal:Connect(callback))
@@ -162,6 +163,128 @@ function module.SetUp(button: GuiButton, mouseEnterScaleSize: number?, useUIScal
 	end
 
 	setUpSizeButton(button)
+end
+
+function module.SetUpPress(button: GuiButton, playSound: boolean?, enter: boolean?)
+	if pressButtons[button] or button:GetAttribute("CorrespondingIconUID") ~= nil then
+		return
+	end
+	if buttonConnections[button] then
+		disconnectButton(button)
+	end
+	buttonConnections[button] = {}
+	pressButtons[button] = true
+	local GuiService = game:GetService("GuiService")
+	local UserInputService = game:GetService("UserInputService")
+	local scale = button:FindFirstChildOfClass("UIScale") or Instance.new("UIScale")
+	scale.Parent = button
+	local base = if enter then 1 else scale.Scale
+	local pressed, tween
+	local function animate(multiplier, duration, style)
+		if tween then
+			tween:Cancel()
+		end
+		local current = TweenService:Create(scale, TweenInfo.new(duration, style or Enum.EasingStyle.Quad), {
+			Scale = base * multiplier,
+		})
+		tween = current
+		current:Play()
+		return current
+	end
+	local function available()
+		local screen = button:FindFirstAncestorWhichIsA("ScreenGui")
+		return button.Visible and button.Interactable and (not screen or screen.Enabled)
+	end
+	local function begin(input)
+		if not pressed and available() then
+			pressed = input
+			animate(0.94, 0.055)
+		end
+	end
+	local function reset()
+		if pressed or scale.Scale ~= base or tween then
+			pressed = nil
+			animate(1, 0.10)
+		end
+	end
+	connectButton(button, button.InputBegan, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			begin(input)
+		end
+	end)
+	connectButton(button, UserInputService.InputBegan, function(input)
+		if input.KeyCode == Enum.KeyCode.ButtonA and GuiService.SelectedObject == button then
+			begin(input)
+		end
+	end)
+	connectButton(button, UserInputService.InputEnded, function(input)
+		if pressed == input then
+			task.defer(function()
+				if pressed == input then
+					reset()
+				end
+			end)
+		end
+	end)
+	connectButton(button, UserInputService.InputChanged, function(input)
+		if pressed ~= input or input.UserInputType ~= Enum.UserInputType.Touch then
+			return
+		end
+		local point = Vector2.new(input.Position.X, input.Position.Y)
+		local topLeft, bottomRight = button.AbsolutePosition, button.AbsolutePosition + button.AbsoluteSize
+		if point.X < topLeft.X or point.X > bottomRight.X or point.Y < topLeft.Y or point.Y > bottomRight.Y then
+			reset()
+		end
+	end)
+	connectButton(button, button.MouseLeave, function()
+		if pressed and pressed.UserInputType == Enum.UserInputType.MouseButton1 then
+			reset()
+		end
+	end)
+	connectButton(button, button.SelectionLost, reset)
+	connectButton(button, UserInputService.WindowFocusReleased, reset)
+	connectButton(button, button:GetPropertyChangedSignal("Interactable"), function()
+		if not button.Interactable then
+			reset()
+		end
+	end)
+	connectButton(button, button:GetPropertyChangedSignal("Visible"), function()
+		if not button.Visible then
+			reset()
+		end
+	end)
+	local screen = button:FindFirstAncestorWhichIsA("ScreenGui")
+	if screen then
+		connectButton(button, screen:GetPropertyChangedSignal("Enabled"), function()
+			if not screen.Enabled then
+				reset()
+			end
+		end)
+	end
+	connectButton(button, button.Activated, function()
+		pressed = nil
+		local release = animate(1.04, 0.045)
+		release.Completed:Once(function(state)
+			if state == Enum.PlaybackState.Completed and tween == release and button.Parent then
+				animate(1, 0.095)
+			end
+		end)
+		if playSound ~= false then
+			playClickSound()
+		end
+	end)
+	connectButton(button, button.Destroying, function()
+		pressed = nil
+		if tween then
+			tween:Cancel()
+		end
+		pressButtons[button] = nil
+		disconnectButton(button)
+	end)
+	if enter then
+		scale.Scale = 0.75
+		animate(1, 0.28, Enum.EasingStyle.Back)
+	end
 end
 
 local function trySetUpButton(button: Instance)

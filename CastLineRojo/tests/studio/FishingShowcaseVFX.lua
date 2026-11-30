@@ -14,6 +14,8 @@ local motion = require(modules.FishingLiftMotion)
 local landing = motion.Timing(Config.Bite, false).landAt
 local owners, guis = {}, {}
 local report = { cases = 0, sizes = {}, integration = true, cleanup = true }
+local camera = workspace.CurrentCamera
+local originalCamera = camera.CFrame
 
 local function create(modelName, rarity, isNew, mutationId, egg)
 	local folder = Instance.new("Folder")
@@ -52,12 +54,21 @@ end
 local function near(a, b)
 	assert(math.abs(a - b) < 0.001, tostring(a) .. " differs from " .. tostring(b))
 end
+
+local rayProfiles = {
+	Common = { count = 8, speed = 18, size = 1.58, opacity = 0.34 },
+	Epic = { count = 14, speed = 30, size = 1.82, opacity = 0.46 },
+	Legendary = { count = 16, speed = 34, size = 1.90, opacity = 0.50 },
+	Mythic = { count = 18, speed = 38, size = 1.98, opacity = 0.54 },
+}
+
 local ok, err = xpcall(function()
 	for _, case in {
 		{ "Common", false, nil, false },
 		{ "Common", true, nil, true },
 		{ "Epic", false, nil, false },
 		{ "Legendary", false, nil, true },
+		{ "Mythic", false, nil, true },
 		{ "Exclusive", false, nil, true },
 		{ "Event", false, nil, true },
 		{ "Rare", false, "Rainbow", true },
@@ -65,11 +76,28 @@ local ok, err = xpcall(function()
 	} do
 		local owner, bite = create("GreenSeahorse", case[1], case[2], case[3])
 		frame(owner, landing - 0.01)
-		assert(not bite.showcaseVFX and not bite.showcasePending, "Effect preceded fish-name reveal")
+		assert(not bite.showcaseVFX and not bite.showcasePending and not bite.showcaseBacklight,
+			"Effect preceded fish-name reveal")
 		frame(owner, landing + 0.01)
 		local effect = assert(bite.showcaseVFX, "Reveal did not create colored outline")
+		local backlight = assert(bite.showcaseBacklight, "Reveal did not create backlight")
 		assert(owner.gui.RevealInfo.Visible and Confetti.findCanvas(owner.gui), "Existing reveal celebration disappeared")
 		assert(bite.highlight.OutlineColor == Presentation.GetColor(case[1]), "Wrong outline color")
+		local rarityColor = Presentation.GetColor(case[1])
+		local nameGradient = assert(owner.info.name:FindFirstChildOfClass("UIGradient"), "Missing fish name gradient")
+		assert(nameGradient.Color == Presentation.GetTemplate(case[1]).Color
+			and backlight.rays[1].BackgroundColor3 == rarityColor, "Backlight differs from fish name palette")
+		local expectedRings = if table.find({ "Legendary", "Mythic", "Exclusive", "Event" }, case[1]) then 2 else 0
+		assert(#backlight.rings == expectedRings, "Wrong ring eligibility")
+		local profile = rayProfiles[case[1]]
+		if profile then
+			assert(#backlight.rays == profile.count and backlight.speed == profile.speed, "Wrong ray count or speed")
+			near(backlight.sizeRatio, profile.size)
+			near(backlight.opacity, profile.opacity)
+		end
+		for _, ring in backlight.rings do
+			assert(ring.stroke.Color == rarityColor, "Ring differs from fish name palette")
+		end
 		assert(bite.highlight.FillTransparency == 1 and bite.highlight.DepthMode == Enum.HighlightDepthMode.Occluded,
 			"Outline changed shadow fill or occlusion")
 		assert((effect.part ~= nil) == case[4], "Unexpected burst eligibility")
@@ -82,17 +110,27 @@ local ok, err = xpcall(function()
 				"Stars must use the reference texture and world-space burst")
 		end
 		frame(owner, landing + 0.02)
-		assert(bite.showcaseVFX == effect, "Repeated frame restarted effect")
+		assert(bite.showcaseVFX == effect and bite.showcaseBacklight == backlight, "Repeated frame restarted effect")
 		frame(owner, bite:GetLiftTiming().duration + 0.01)
 		assert(bite.showcaseVFX == effect, "Caught restarted or removed the active showcase effect")
 		if storage.VFX.AnimalRoller:FindFirstChild(case[1]) then
 			assert(#(bite.rarityEffects or {}) > 0, "Caught lost existing rarity particles")
+		end
+		for _, rarityEffect in bite.rarityEffects or {} do
+			if rarityEffect.stage == "Showcase" then
+				for _, particle in rarityEffect.particles do
+					local emitter = particle.emitter
+					assert(emitter.Texture ~= "rbxassetid://11817698226" and emitter.Name ~= "CircleRing",
+						"Legacy concentric ring overlaps the local backlight rings")
+				end
+			end
 		end
 		local part = effect.part
 		frame(owner, landing + 0.01 + Config.ShowcaseVFX.OutlineDuration)
 		assert(bite.highlight.OutlineColor == Color3.new(0, 0, 0), "Outline did not recover after 1.2 seconds")
 		frame(owner, landing + 0.01 + Config.ShowcaseVFX.CleanupTime)
 		assert(not bite.showcaseVFX and (not part or not part.Parent), "Expired star anchor survived")
+		assert(not bite.showcaseBacklight and not backlight.anchor.Parent, "Expired backlight survived")
 		owner.info.revealedBite, owner.celebratedBite = nil, nil
 		frame(owner, 10)
 		assert(not bite.showcaseVFX and not bite.showcasePending, "Repeated reveal replayed stars")
@@ -120,8 +158,28 @@ local ok, err = xpcall(function()
 	end
 	local owner, bite = create("GreenSeahorse", "Legendary", true, "Rainbow", true)
 	frame(owner, motion.Timing(Config.Bite, true).riseEnd + 0.01)
-	assert(not bite.showcaseVFX and not bite.showcasePending and not VFX.ShouldBurst(bite), "Egg received fish effects")
+	assert(not bite.showcaseVFX and not bite.showcasePending and not bite.showcaseBacklight and not VFX.ShouldBurst(bite),
+		"Egg received fish effects")
 	owner:Destroy()
+	-- The intro starts the legacy stars later, but its backlight still starts with the name.
+	owner, bite = create("GreenSeahorse", "Legendary")
+	owner.options = { presentCaught = function() end }
+	camera.CFrame = CFrame.lookAt(target + Vector3.new(4, 10, -40), target + Vector3.yAxis * 8)
+	frame(owner, landing + 0.01)
+	local backlight = assert(bite.showcaseBacklight, "Tutorial name did not start backlight")
+	assert(owner.info.reveal.Visible and not bite.showcaseVFX and backlight.billboard.Enabled, "Wrong tutorial reveal frame")
+	assert(not backlight.billboard.AlwaysOnTop, "Backlight cannot cover the tutorial fish")
+	local center = bite.fish:GetBoundingBox().Position
+	local centerPixel = camera:WorldToViewportPoint(center)
+	local backlightPixel = camera:WorldToViewportPoint(backlight.anchor.Position)
+	assert((Vector2.new(centerPixel.X, centerPixel.Y) - Vector2.new(backlightPixel.X, backlightPixel.Y)).Magnitude < 0.1,
+		"Backlight center drifts from the fish")
+	assert(backlightPixel.Z > centerPixel.Z, "Backlight is in front of the fish")
+	assert(backlight.rings[1].frame.Visible and not backlight.rings[2].frame.Visible, "Rings did not start in sequence")
+	frame(owner, landing + 0.22)
+	assert(backlight.rings[1].frame.Visible and backlight.rings[2].frame.Visible, "Second ring did not start")
+	owner:Destroy()
+	assert(not backlight.anchor.Parent and not bite.showcaseBacklight, "Early exit leaked the backlight")
 	owner, bite = create("GreenSeahorse", "Rare", true)
 	frame(owner, bite:GetLiftTiming().duration + 0.01)
 	local effect = assert(bite.showcaseVFX, "Skipping Lifting missed reveal")
@@ -137,6 +195,7 @@ local ok, err = xpcall(function()
 	end
 	assert(Mutations.NormalizeMutationId("Rainbow"), "Rainbow fixture is invalid")
 end, debug.traceback)
+camera.CFrame = originalCamera
 for _, owner in owners do
 	owner:Destroy()
 end

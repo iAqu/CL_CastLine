@@ -672,44 +672,66 @@ assert(feedbackCount == 1, "Repeated taps must not replay feedback")
 
 do
 	local sample
-	local depthCast = setmetatable({
-		phase = "Preparing",
-		folder = sequence.folder,
-		info = {
-			depthCast = true,
-			SetDepthCastDisplay = function(_, luck, zone, settledAt)
-				sample = { luck = luck, zone = zone.DisplayName, settledAt = settledAt }
+	local function newDepthCast(target)
+		local cast = setmetatable({
+			phase = "Preparing",
+			folder = sequence.folder,
+			bait = { Position = vector(0, 70, 0) },
+			tip = { WorldPosition = vector(0, 71.5, 0) },
+			trail = { Clear = function() end },
+			info = {
+				depthCast = true,
+				SetDepthCastDisplay = function(_, luck, zone, settledAt)
+					sample = { luck = luck, zone = zone.DisplayName, settledAt = settledAt }
+				end,
+			},
+			_waterTarget = function()
+				return vector(18, 0, 24)
 			end,
-		},
-		_castFeedback = function() end,
-		_sampleDive = function(self) return self.sampledDepth end,
-	}, Sequence)
-	depthCast:Cast(0.5, 55, 5, nil, { depth = 500, diveTime = 2 })
+			_castFeedback = function() end,
+			_shot = function() end,
+			_impulse = function() end,
+			_sound = function() end,
+			_sampleDive = function(self) return self.sampledDepth end,
+		}, Sequence)
+		cast:Cast(0.5, 55, 5, nil, { depth = target, diveTime = 2 })
+		return cast
+	end
+	local depthCast = newDepthCast(500)
 	depthCast:_updateDepthCastDisplay(9)
 	assert(sample == nil, "Confirmation cannot start Luck during the windup")
 
-	depthCast.flightStarted, depthCast.flightDuration = 10, 2
+	depthCast:_release(10)
 	depthCast:_updateDepthCastDisplay(10)
 	assert(sample.luck == 1 and sample.zone == "Shallows", "Start the flight at 1X and surface depth")
-	depthCast:_updateDepthCastDisplay(11)
-	assert(sample.luck == 1 and sample.zone == "Shallows", "Keep Luck at 1X throughout the flight")
+	depthCast.progress = 0.25
+	depthCast:_updateDepthCastDisplay(10.5)
+	local firstFlightLuck = 1 + 3 * (500 * 7.5 / 530) / 168
+	assert(math.abs(sample.luck - firstFlightLuck) < 1e-6 and sample.zone == "Shallows",
+		"After release, grow Luck from horizontal travel without counting the arc's height")
+	depthCast.progress = 1
+	depthCast:_updateDepthCastDisplay(12)
+	local flightLuck = sample.luck
+	assert(flightLuck > firstFlightLuck, "Keep growing Luck in the air")
 
 	depthCast.landedAt, depthCast.fishingDepth, depthCast.sampledDepth = 12, 1000, 0
 	depthCast:_updateDepthCastDisplay(12)
-	assert(sample.luck == 1, "Start the dive at 1X")
+	assert(sample.luck == flightLuck, "Carry the end-of-flight Luck through water entry")
 	depthCast.sampledDepth = 168
 	depthCast:_updateDepthCastDisplay(12.5)
-	assert(sample.luck == 2.5 and sample.zone == "Shallows", "Sample Luck halfway through the first zone")
+	local firstDiveLuck = 1 + 3 * (500 * (30 + 84) / 530) / 168
+	assert(math.abs(sample.luck - firstDiveLuck) < 1e-6 and sample.zone == "Shallows",
+		"Keep accruing Luck from dive depth after the flight")
 	depthCast:_updateDepthCastDisplay(12.75)
-	assert(sample.luck == 2.5, "Elapsed time alone must not change Luck")
+	assert(math.abs(sample.luck - firstDiveLuck) < 1e-6, "Elapsed time alone must not change Luck")
 	depthCast.sampledDepth = 335.99
 	depthCast:_updateDepthCastDisplay(12.75)
-	assert(sample.luck > 2.5 and sample.luck < 4 and sample.zone == "Shallows",
-		"Increase Luck with depth before reaching the boundary")
+	local beforeBoundary = sample.luck
+	assert(beforeBoundary > 4 and sample.zone == "Shallows", "Use actual depth for the zone label")
 	depthCast.sampledDepth = 336
 	depthCast:_updateDepthCastDisplay(12.75)
-	assert(sample.luck == 4 and sample.zone == "Coral Reef",
-		"Use server depth coordinates at an exact zone boundary")
+	assert(sample.luck > beforeBoundary and sample.zone == "Coral Reef",
+		"Switch the zone label at the actual depth boundary")
 	depthCast.sampledDepth = 1002
 	depthCast:_updateDepthCastDisplay(13.5)
 	local deepLuck = sample.luck
@@ -723,17 +745,16 @@ do
 	depthCast:_updateDepthCastDisplay(15)
 	assert(sample == final, "Ending the Luck HUD stops the cast from updating it")
 
-	local shallowCast = setmetatable({
-		phase = "Preparing",
-		folder = sequence.folder,
-		info = { depthCast = true, SetDepthCastDisplay = depthCast.info.SetDepthCastDisplay },
-		_castFeedback = function() end,
-	}, Sequence)
-	shallowCast:Cast(0.5, 55, 5, nil, { depth = 84, diveTime = 2 })
-	shallowCast.flightStarted, shallowCast.landedAt = 10, 12
-	shallowCast:_updateDepthCastDisplay(14)
-	assert(sample.luck == 2.5 and sample.luck < deepLuck and sample.settledAt == 14,
-		"With the same server Luck, a shallower cast must finish at a lower displayed value")
+	for _, example in ipairs({ { depth = 33, entry = "1.28", final = "1.59" }, { depth = 47, entry = "1.33", final = "1.84" } }) do
+		local cast = newDepthCast(example.depth)
+		cast:_release(10)
+		cast.landedAt, cast.sampledDepth = 12, 0
+		cast:_updateDepthCastDisplay(12)
+		assert(string.format("%.2f", sample.luck) == example.entry, "Show the accrued Luck at the splash")
+		cast:_updateDepthCastDisplay(14)
+		assert(string.format("%.2f", sample.luck) == example.final and sample.settledAt == 14,
+			"With the same server Luck, a deeper cast must lock at a higher displayed value")
+	end
 end
 
 local fixedClicks, fixedTicks = {}, {}
@@ -809,12 +830,16 @@ local catchMeterModule = assert(load(read("src/ReplicatedStorage/Modules/Fishing
 	require = function(module) return module end,
 	UDim2 = environment.UDim2,
 	Vector2 = { new = function(x, y) return { X = x, Y = y } end },
-	Enum = { PreferredInput = { Gamepad = "Gamepad", Touch = "Touch" }, DominantAxis = { Height = "Height" } },
-	Instance = { new = function() return {} end },
+	Enum = { PreferredInput = { Gamepad = "Gamepad", Touch = "Touch" }, DominantAxis = { Height = "Height" },
+		ApplyStrokeMode = { Border = "Border" } },
+	Color3 = { fromRGB = function(r, g, b) return { r, g, b } end },
+	Instance = { new = function() return { Scale = 1, Destroy = function(self) self.destroyed = true end } end },
 	task = { spawn = function() end },
 }, { __index = getfenv() })))()
 local marker = { Position = environment.UDim2.new(0.5, 3, 0.7, 0) }
-local gradient, prompt = {}, { Text = "CLICK!", ZIndex = 12 }
+local gradient, prompt = {}, {
+	Text = "CLICK!", ZIndex = 12, Visible = true, FindFirstChildOfClass = function() return nil end,
+}
 local screen = {
 	Enabled = true,
 	IsA = function(_, class) return class == "ScreenGui" end,
@@ -863,9 +888,17 @@ for _, sample in {
 	assert(screen.Enabled and prompt.Text == sample[2] and regularMeter.finger.Visible)
 end
 regularMeter:Update(true, 0.52, 4.2, "Surge")
-assert(prompt.Text == "HOLD ON!")
+assert(prompt.Text == "HOLD ON!" and regularMeter.edge.Color[2] == 191)
 regularMeter:Update(true, 0.5, 4.4, "Reel")
 assert(prompt.Text == "CLICK FAST!")
+regularMeter:Update(true, 0.5, 4.41, "Reel", 4.41)
+assert(regularMeter.edge.Thickness == 4 and marker.Position.Y.Scale == 0.5, "Input pulses without crediting progress")
+regularMeter:Update(false, 0.5, 4.5, "Hook", nil, 4.5)
+assert(screen.Enabled and not prompt.Visible and marker.Position.Y.Scale == 0, "Confirmed catches briefly hold full")
+regularMeter:Update(false, 0.5, 4.66, "Hook", nil, 4.5)
+assert(not screen.Enabled, "Full hold releases the meter")
+regularMeter:Update(false, 0.3, 5, "Hook", nil, nil, 5)
+assert(screen.Enabled and not prompt.Visible and regularMeter.edge.Color[2] == 110, "Escapes display red release feedback")
 regularMeter:Destroy()
 
 local deepBite = {

@@ -113,7 +113,9 @@ setfenv(
 		Vector2 = { new = tuple },
 		Vector3 = { new = zeroVector },
 		UDim2 = { fromScale = tuple, fromOffset = tuple },
-		Enum = { EasingStyle = { Quad = "Quad", Elastic = "Elastic" }, EasingDirection = { Out = "Out" } },
+		Enum = { EasingStyle = { Quad = "Quad", Elastic = "Elastic" }, EasingDirection = { Out = "Out" },
+			ApplyStrokeMode = { Border = "Border" } },
+		Instance = { new = function() return { Destroy = noop } end },
 		TweenInfo = { new = tuple },
 		Random = {
 			new = function()
@@ -150,10 +152,10 @@ local clearEnd = assert(controller:find("\tlocal function pulsePrice", clearStar
 local start = assert(controller:find("\tlocal function flushLevelUp()", 1, true))
 local finish = assert(controller:find("\tcancelEntry = function", start, true))
 local applyChunk = assert(loadstring(
-	"local snapshot, feedbackPrevious, pendingLevelUpStrength\n"
+	"local snapshot, feedbackPrevious, pendingLevelUpStrength, levelFillEndsAt, pendingRep, liftSample\n"
 		.. controller:sub(clearStart, clearEnd - 1)
 		.. controller:sub(start, finish - 1)
-		.. "\nreturn apply, flushLevelUp"
+		.. "\nreturn apply, flushLevelUp, flushTimedFeedback"
 ))
 local progressPath = "../src/ReplicatedStorage/Modules/TrainingProgress"
 local depthPath = "../src/ReplicatedStorage/Modules/FishingDepth"
@@ -169,6 +171,7 @@ local multiThreshold = levels["22"].XpToNextLevel
 local state = {}
 local title = { Enabled = true }
 local presentedId, fullyRevealed, cameraPulses = nil, true, 0
+local now = 0
 setfenv(
 	applyChunk,
 	setmetatable({
@@ -199,11 +202,13 @@ setfenv(
 			end,
 		},
 		refreshUpgrade = noop,
+		os = { clock = function() return now end },
 	}, { __index = getfenv() })
 )
-local apply, flushLevelUp = applyChunk()
+local apply, flushLevelUp, flushTimedFeedback = applyChunk()
 
-local function send(revision, level, xp, active)
+local function send(revision, level, xp, active, deferFeedback)
+	now += 0.25
 	if active ~= false and not presentedId then
 		presentedId = revision
 		gui.Enabled = true
@@ -218,6 +223,9 @@ local function send(revision, level, xp, active)
 		active = active ~= false,
 		entryId = if active ~= false then presentedId else nil,
 	})
+	if gui.Enabled and not deferFeedback then
+		flushTimedFeedback(now + 0.16)
+	end
 end
 
 local function assertWidth(expected)
@@ -248,7 +256,12 @@ send(6, 19, firstXp, false)
 assert(not title.Enabled, "An out-of-order stop cannot show the title during training")
 assert(state._snapshot.revision == 6 and gui.Enabled and bar.XPLabel.Text == (firstXp + 4) .. "/" .. firstThreshold)
 
-send(7, 20, 1)
+send(7, 20, 1, true, true)
+assert(bar.LevelLabel.Text == "Level 19" and cameraPulses == 0, "Finish showing the old level before celebrating")
+assert(latestFillTween.info[1] == 0.15, "Complete the old bar on level-up")
+latestFillTween:Finish()
+assertWidth(1)
+flushTimedFeedback(now + 0.16)
 assert(pendingFill.cancelled and bar.LevelLabel.Text == "Level 20" and bar.XPLabel.Text == "1/" .. nextThreshold)
 assertWidth(1 / nextThreshold)
 assert(popups[#popups - 1] == "LevelPopup" and popups[#popups] == "WeightPopup" and confetti == 26)
@@ -282,7 +295,7 @@ send(14, 1500, 0)
 assert(bar.LevelLabel.Text == "Level 1500" and bar.XPLabel.Text == "MAX")
 assertWidth(1)
 send(15, 1500, 0)
-assert(latestFillTween == interruptedFill, "Repeated MAX snapshots must not start another tween")
+assert(latestFillTween.info[1] == 0.15, "Repeated MAX snapshots must not start another tween")
 assertWidth(1)
 
 send(16, 1500, 0, false)

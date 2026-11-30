@@ -40,7 +40,8 @@ local function dim(x, xo, y, yo)
 end
 
 local function button(offset, useUIScale)
-	local result = { Size = dim(0.5, offset or 0, 0.25, offset or 0), signals = {} }
+	local result = { Size = dim(0.5, offset or 0, 0.25, offset or 0), signals = {},
+		Visible = true, Interactable = true, InputBegan = signal(), screen = nil }
 	for _, name in ipairs({
 		"Activated", "MouseEnter", "MouseLeave", "MouseButton1Down", "MouseButton1Up",
 		"SelectionGained", "SelectionLost", "Destroying",
@@ -69,6 +70,11 @@ local function button(offset, useUIScale)
 	if useUIScale then
 		result.UIScale = { Scale = 1, IsA = function(_, class) return class == "UIScale" end }
 	end
+	function result:FindFirstAncestorWhichIsA() return self.screen end
+	function result:GetPropertyChangedSignal(name)
+		self[name .. "Changed"] = self[name .. "Changed"] or signal()
+		return self[name .. "Changed"]
+	end
 	return result
 end
 
@@ -90,6 +96,8 @@ local function harness(existing, tagged)
 		Constants = { SoundRes = { GUI_BUTTON_CLICK = sound } },
 	}
 	local services = {
+		UserInputService = { InputBegan = signal(), InputChanged = signal(), InputEnded = signal(), WindowFocusReleased = signal() },
+		GuiService = {},
 		CollectionService = collection,
 		Players = { LocalPlayer = { WaitForChild = function(_, name)
 			assert(name == "PlayerGui")
@@ -98,10 +106,20 @@ local function harness(existing, tagged)
 		end } },
 		ReplicatedStorage = { Modules = modules },
 		TweenService = { Create = function(_, target, info, goals)
-			return { Play = function()
+			local tween = { Completed = signal(), Cancel = function() end }
+			function tween.Completed:Once(callback)
+				local connection
+				connection = self:Connect(function(...)
+					connection:Disconnect()
+					callback(...)
+				end)
+			end
+			function tween:Play()
 				for key, value in pairs(goals) do target[key] = value end
 				h.lastTweenInfo = info
-			end }
+				h.lastTween = self
+			end
+			return tween
 		end },
 	}
 	local chunk = assert(loadstring(source, "ButtonAnimation"))
@@ -125,9 +143,15 @@ local function harness(existing, tagged)
 			})
 		end },
 		TweenInfo = { new = function(duration) return { Time = duration } end },
-		Enum = { EasingDirection = { Out = "Out" }, EasingStyle = { Quad = "Quad", Back = "Back" } },
+		Enum = {
+			EasingDirection = { Out = "Out" }, EasingStyle = { Quad = "Quad", Back = "Back" },
+			UserInputType = { MouseButton1 = "MouseButton1", Touch = "Touch" },
+			KeyCode = { ButtonA = "ButtonA" }, PlaybackState = { Completed = "Completed" },
+		},
+		task = { defer = function(f) f() end },
 	}, { __index = getfenv() }))
 	h.module, h.gui, h.collection, h.sound = chunk(), gui, collection, sound
+	h.input, h.navigation = services.UserInputService, services.GuiService
 	return h
 end
 
@@ -242,6 +266,31 @@ stop.Destroying:Fire()
 for _, event in ipairs(stop.signals) do
 	assert(event:Count() == 0)
 end
+
+local responsive = button(20)
+responsive.Parent = {}
+local controls = harness()
+controls.module.SetUpPress(responsive)
+controls.module.SetUpPress(responsive)
+assert(responsive.Activated:Count() == 1, "Repeated UI opens reuse the same callback")
+for _, kind in ipairs({ "MouseButton1", "Touch" }) do
+	local input = { UserInputType = kind }
+	responsive.InputBegan:Fire(input)
+	assert(responsive.UIScale.Scale == 0.94)
+	responsive.Activated:Fire()
+	assert(responsive.UIScale.Scale == 1.04)
+	controls.lastTween.Completed:Fire("Completed")
+	assert(responsive.UIScale.Scale == 1)
+end
+controls.navigation.SelectedObject = responsive
+local gamepad = { KeyCode = "ButtonA", UserInputType = "Gamepad1" }
+controls.input.InputBegan:Fire(gamepad)
+assert(responsive.UIScale.Scale == 0.94, "The focused button responds to the confirm key")
+responsive.SelectionLost:Fire()
+assert(responsive.UIScale.Scale == 1, "Losing selection cancels the press")
+assert(#controls.sounds == 2, "Only activations play the click sound")
+responsive.Destroying:Fire()
+assert(controls.input.InputBegan:Count() == 0, "Destroyed buttons release global input listeners")
 
 local responsive = button(20)
 local existingScale = button(20, true).UIScale

@@ -220,12 +220,12 @@ local speed = 1
 state.track = { AdjustSpeed = function(_, value) speed = value end, Stop = noop, Destroy = noop }
 now += 0.75
 local boosted = client:ClaimBonus(player, offer.id)
-assert(boosted.bonusOffer == nil and boosted.bonusActive.id == offer.id and speed == 2, "Claim consumes the offer and doubles animation speed")
+assert(boosted.bonusOffer == nil and boosted.bonusActive.id == offer.id and speed == 3, "Claim consumes the offer and triples animation speed")
 assert(boosted.bonusActive.endsAt == now + 5 and boosted.xp == 0 and boosted.xpPerRep == 2, "Claim starts a five-second boost without awarding XP early")
 assert(client:ClaimBonus(player, offer.id).revision == boosted.revision, "A duplicate claim cannot alter the snapshot")
 now = startedBatch + 6
 local expired = step(6)
-assert(expired.xp == (12 + 10) * 2 and expired.bonusActive == nil and speed == 1, "Only ten of the twelve batched reps get the boost on top of DoubleTrain")
+assert(expired.xp == 2 * 2 + 10 * 6 and expired.bonusActive == nil and speed == 1, "Only ten of twelve batched reps earn 6× XP with DoubleTrain")
 assert(state.nextBonusAt >= boosted.bonusActive.endsAt + 12, "Cooldown starts at the boost expiry")
 
 data.Training.Xp = 0
@@ -238,7 +238,11 @@ assert(not advanceTo(state.nextBonusAt).bonusOffer and state.nextBonusAt == nil,
 data.Training.Level = 1
 step(0)
 local beforeStop = assert(advanceTo(state.nextBonusAt).bonusOffer, "Offer returns after restoring a trainable level")
+data.GamePasses = {}
+data.Training.Xp, state.elapsed = 0, 0
+state.track = { AdjustSpeed = function(_, value) speed = value end, Stop = noop, Destroy = noop }
 assert(client:ClaimBonus(player, beforeStop.id).bonusActive, "The pending offer can be claimed before stopping")
-assert(not client:Stop(player).bonusActive and state.nextBonusAt == nil, "Stop clears boost and schedule")
+assert(step(0.5).xp == 3 and speed == 3, "An ordinary player's boosted rep earns 3× XP and plays at 3× speed")
+assert(not client:Stop(player).bonusActive and state.nextBonusAt == nil and speed == 1, "Stop clears boost and schedule and restores animation speed")
 assert(client:ResolveEntry(player, leaveAndReenter(), true).active, "Re-entry starts a new session")
 assert(not client:ClaimBonus(player, beforeStop.id).bonusActive and state.nextBonusAt >= now + 12, "The previous offer cannot cross training sessions")

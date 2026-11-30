@@ -12,6 +12,7 @@ local POPUP_START_SCALE = 0.82
 local CANNOT_BUY_GRADIENT = "UIGradient_CannotBuy"
 
 local FishingBaitSelect = {}
+local ButtonAnimation = require(script.Parent.ButtonAnimation)
 local prices = {}
 local priceRequests = {}
 
@@ -111,6 +112,8 @@ function FishingBaitSelect.Bind(
 	)
 
 	local rows, connections, buttons = {}, {}, { noneButton, exit }
+	ButtonAnimation.SetUpPress(noneButton)
+	ButtonAnimation.SetUpPress(exit)
 	local baitButtons = {}
 	local cashPriceUpdates = {}
 	local unavailable, destroyed, busy = {}, false, false
@@ -211,6 +214,7 @@ function FishingBaitSelect.Bind(
 		table.insert(buttons, button)
 		baitButtons[id] = button
 		row.Parent = list
+		ButtonAnimation.SetUpPress(button)
 	end
 
 	if cash and #cashPriceUpdates > 0 then

@@ -120,6 +120,7 @@ function PlotFullGui.Open(full, onSwap, onUpgrade)
 	end
 	table.insert(actions, { button = closeButton })
 	local buttonWidth = swapButton.Size.X.Scale
+	local actionChosen = false
 	local leftEdge = swapButton.Position.X.Scale - buttonWidth / 2
 	local columnWidth = (closeButton.Position.X.Scale + buttonWidth / 2 - leftEdge) / 3
 	for index, action in ipairs(actions) do
@@ -133,14 +134,17 @@ function PlotFullGui.Open(full, onSwap, onUpgrade)
 		end
 		button.NextSelectionLeft = index > 1 and actions[index - 1].button or button
 		button.NextSelectionRight = index < #actions and actions[index + 1].button or button
-		ButtonAnimation.SetUp(button)
+		ButtonAnimation.SetUpPress(button)
 		button.Activated:Connect(function()
-			if closed then
+			if closed or actionChosen then
 				return
 			end
-			close()
 			if action.callback then
+				actionChosen = true
 				action.callback()
+				task.delay(0.14, close)
+			else
+				close()
 			end
 		end)
 	end

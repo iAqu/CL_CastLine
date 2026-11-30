@@ -10,6 +10,11 @@ function vector.new(x, y, z)
 end
 function vectorMeta.__index(value, field)
 	local length = math.sqrt(value.X ^ 2 + value.Y ^ 2 + value.Z ^ 2)
+	if field == "Lerp" then
+		return function(from, to, alpha)
+			return from + (to - from) * alpha
+		end
+	end
 	return if field == "Magnitude" then length elseif field == "Unit" then value * (1 / length) else nil
 end
 function vectorMeta.__mul(a, b)
@@ -29,6 +34,8 @@ vector.zero = vector.new(0, 0, 0)
 local function frame(position, yaw)
 	local cosine, sine = math.cos(yaw), math.sin(yaw)
 	local result = { Position = position, LookVector = vector.new(-sine, 0, -cosine) }
+	result.UpVector = vector.new(0, 1, 0)
+	result.Rotation = { Position = vector.zero, LookVector = result.LookVector }
 	function result:VectorToObjectSpace(v)
 		return vector.new(v.X * cosine - v.Z * sine, v.Y, v.X * sine + v.Z * cosine)
 	end
@@ -101,6 +108,7 @@ local motion = assert(load(
 		Vector3 = vector,
 		Vector2 = vector2,
 		CFrame = {
+			new = function(position) return frame(position, 0) end,
 			lookAt = function(at, target)
 				return { Position = at, LookVector = (target - at).Unit }
 			end,
@@ -499,5 +507,34 @@ local beforeRestart = motion.Sample(floatBoundary, 7, floatRest, restartAt, floa
 local afterRestart = motion.Sample(floatBoundary, 7, floatNext, restartAt, floatPhase)
 expectVector(beforeRestart.Position, afterRestart.Position, "Floating must not reset when idle becomes movement")
 expectVector(beforeRestart.LookVector, afterRestart.LookVector, "Floating must not change the heading")
+
+local accentMove = {
+	startedAt = 4, duration = 0.4, fromYaw = 0, targetYaw = math.pi * 0.5, swimming = true,
+}
+local bank, kick = motion.SwimAccent(accentMove, 4)
+assert(bank == 0 and kick == 0, "A new move starts without a discontinuous lean or kick")
+bank, kick = motion.SwimAccent(accentMove, 4.125)
+assert(bank > 0 and bank < math.rad(8) and kick > 0.99, "The first stroke is stronger during a turn")
+bank, kick = motion.SwimAccent(accentMove, 4.25)
+assert(math.abs(kick) < 1e-6 and math.abs(bank) <= math.rad(8), "The swim accent expires")
+bank = motion.SwimAccent(accentMove, 4.4)
+assert(math.abs(bank) < 1e-6, "The fish levels off after its turn")
+accentMove.targetYaw = -math.pi * 0.5
+bank = motion.SwimAccent(accentMove, 4.2)
+assert(math.abs(bank + math.rad(8)) < 1e-6, "The lean mirrors the turn direction")
+
+local edgePoint = motion.GetSurfacePoint(floatBoundary, vector.new(29, 0, 26))
+local facing = frame(edgePoint + vector.new(4, 8, 0), 0.4)
+local bottom = -2
+local smallEntry = motion.SampleEntry(floatBoundary, edgePoint, facing, 0.5, bottom, 0)
+local largeEntry = motion.SampleEntry(floatBoundary, edgePoint, facing, 6, bottom, 0)
+expectHorizontal(largeEntry.Position, edgePoint, "A large fish enters vertically if there is no side clearance")
+local smallShift = smallEntry.Position - edgePoint
+assert(smallShift.X * smallShift.X + smallShift.Z * smallShift.Z > 0.25, "A small fish keeps a visible arc")
+local contact = motion.SampleEntry(floatBoundary, edgePoint, facing, 6, bottom, motion.ENTRY_CONTACT)
+expectVector(contact.Position, edgePoint + vector.new(0, -bottom, 0), "The belly reaches the water at contact")
+local settled = motion.SampleEntry(floatBoundary, edgePoint, facing, 6, bottom, motion.ENTRY_DURATION)
+expectVector(settled.Position, facing.Position, "The entry ends exactly on the current swim pose")
+expectVector(settled.LookVector, facing.LookVector, "The entry hands off the swim heading")
 
 print("PlotFishMotion.test.lua passed")

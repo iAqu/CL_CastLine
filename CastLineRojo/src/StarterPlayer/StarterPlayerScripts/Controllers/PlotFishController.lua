@@ -9,6 +9,7 @@ local Workspace = game:GetService("Workspace")
 
 local FishInventoryData = require(ReplicatedStorage.Modules.FishInventoryData)
 local FishTitleUtil = require(ReplicatedStorage.Modules.FishTitleUtil)
+local FishingWaterEffects = require(ReplicatedStorage.Modules.FishingWaterEffects)
 local Knit = require(ReplicatedStorage.Packages.Knit)
 local FishAnimationController = require(ReplicatedStorage.Modules.FishAnimationController)
 local GameplayInputGate = require(ReplicatedStorage.Modules.GameplayInputGate)
@@ -100,18 +101,20 @@ function PlotFishController:KnitStart()
 	local upgradeService = Knit.GetService("PlotUpgradeService")
 	local plotRoot
 	local displays = {}
+	local placements, ripples = {}, {}
 	local preview = createPreview()
 	local requestInFlight = false
 	local closeFullGui
 
 	LOCAL_PLAYER.CharacterRemoving:Connect(function()
+		table.clear(placements)
 		if closeFullGui then
 			closeFullGui()
 			closeFullGui = nil
 		end
 	end)
 
-	local function request(callback, fallback: string, onSuccess, onRejected)
+	local function request(callback, fallback: string, onSuccess, onRejected, onFinished)
 		if requestInFlight then
 			return
 		end
@@ -131,6 +134,9 @@ function PlotFishController:KnitStart()
 			end)
 			:finally(function()
 				requestInFlight = false
+				if onFinished then
+					onFinished()
+				end
 			end)
 	end
 
@@ -172,15 +178,35 @@ function PlotFishController:KnitStart()
 		return uid, boundary, entry, emptySlot
 	end
 
+	local function requestPlacement(uid, callback, fallback, onSuccess, onRejected)
+		if requestInFlight then
+			return
+		end
+		local placement = { plot = getLocalPlot(), expires = Workspace:GetServerTimeNow() + 4 }
+		placements[uid] = placement
+		request(callback, fallback, function(response)
+			if placements[uid] == placement and typeof(response.position) == "Vector3" then
+				placement.position = response.position
+				placement.expires = Workspace:GetServerTimeNow() + 2
+			end
+			if onSuccess then
+				onSuccess(response)
+			end
+		end, onRejected, function()
+			if placements[uid] == placement and not placement.position then
+				placements[uid] = nil
+			end
+		end)
+	end
+
 	local function showFull(uid, full)
 		if getPlacement(getHeldTool()) ~= uid then
 			return false
 		end
 		closeFullGui = PlotFullGui.Open(full, function()
-			request(function()
+			requestPlacement(uid, function()
 				return service:RequestSwap(uid, full.swap.uid, full.swap.rate)
-			end, "Could not swap fish.", function(response)
-				splash(response.position)
+			end, "Could not swap fish.", function()
 				NotificationClient.GreenNotify("Fish swapped!")
 			end)
 		end, function()
@@ -198,13 +224,13 @@ function PlotFishController:KnitStart()
 		if not uid then
 			return false
 		end
-		request(
+		requestPlacement(
+			uid,
 			function()
 				return service:RequestPlace(uid)
 			end,
 			"Could not place this fish.",
-			function(response)
-				splash(response.position)
+			function()
 				NotificationClient.GreenNotify("Fish placed!")
 			end,
 			function(response)
@@ -225,6 +251,13 @@ function PlotFishController:KnitStart()
 		if not item or typeof(weight) ~= "number" or typeof(started) ~= "number" or not move then
 			return
 		end
+		local entry = if ownerId == LOCAL_PLAYER.UserId then placements[fish.Name] else nil
+		if entry and entry.plot ~= plot then
+			entry = nil
+		end
+		if entry and not entry.position then
+			return
+		end
 		local mutationId = MutationDataUtil.NormalizeMutationId(fish:GetAttribute("MutationId"))
 		local geometry = PlotFishMotion.GetGeometry(item, weight, boundary)
 		if not geometry then
@@ -237,6 +270,16 @@ function PlotFishController:KnitStart()
 		local bodyToPivot = model.PrimaryPart.CFrame:ToObjectSpace(model:GetPivot())
 		local floatPhase = PlotFishMotion.GetFloatPhase(fish.Name)
 		local pose = PlotFishMotion.Sample(boundary, geometry.height, move, now, floatPhase)
+		if entry then
+			placements[fish.Name] = nil
+			entry.started = now
+			entry.ring = preview:Clone()
+			entry.ring.Name = "FishEntryRing"
+			entry.ring.CFrame = CFrame.new(entry.position) * boundary.CFrame.Rotation * CFrame.Angles(0, 0, math.pi * 0.5)
+			entry.ring.Transparency = 0.35
+			entry.ring.Parent = plot
+			pose = PlotFishMotion.SampleEntry(boundary, entry.position, pose, geometry.radius, geometry.bottom, 0)
+		end
 		model:PivotTo(pose * bodyToPivot)
 		if ownerId == LOCAL_PLAYER.UserId then
 			local outline = Instance.new("Highlight")
@@ -260,7 +303,7 @@ function PlotFishController:KnitStart()
 		titleAnchor.Parent = model
 		local titleGui = StarterGui:FindFirstChild("TitleGui")
 		local owner = Players:GetPlayerByUserId(ownerId)
-		local title = FishTitleUtil.Create(titleGui, item, mutationId, owner, weight, true)
+		local title, playIncome = FishTitleUtil.Create(titleGui, item, mutationId, owner, weight, true, entry ~= nil)
 		if title then
 			title.Enabled = true
 			title.Adornee = titleAnchor
@@ -275,6 +318,10 @@ function PlotFishController:KnitStart()
 			ownerId = ownerId,
 			mutationId = mutationId,
 			height = geometry.height,
+			radius = geometry.radius,
+			bottom = geometry.bottom,
+			entry = entry,
+			playIncome = playIncome,
 			floatPhase = floatPhase,
 			move = move,
 			started = started,
@@ -296,11 +343,19 @@ function PlotFishController:KnitStart()
 			if display.animation then
 				display.animation:Destroy()
 			end
+			if display.entry then
+				display.entry.ring:Destroy()
+			end
 			display.model:Destroy()
 		end
 	end
 
 	local function reconcileDisplays(now)
+		for uid, placement in placements do
+			if now >= placement.expires then
+				placements[uid] = nil
+			end
+		end
 		local areas = Workspace:FindFirstChild("Areas")
 		plotRoot = areas and areas:FindFirstChild("Plot")
 		local present = {}
@@ -368,13 +423,49 @@ function PlotFishController:KnitStart()
 
 	RunService.RenderStepped:Connect(function()
 		local now = Workspace:GetServerTimeNow()
+		for index = #ripples, 1, -1 do
+			local ripple = ripples[index]
+			if FishingWaterEffects.UpdateRipple(ripple, now, ripple.position.Y) then
+				ripple.part:Destroy()
+				table.remove(ripples, index)
+			end
+		end
 		for _, display in displays do
 			local pose, swimWeight = PlotFishMotion.Sample(display.boundary, display.height, display.move, now, display.floatPhase)
+			local bank, kick = PlotFishMotion.SwimAccent(display.move, now)
+			local entry = display.entry
+			if entry then
+				local elapsed = now - entry.started
+				local contact = PlotFishMotion.ENTRY_CONTACT
+				local squeeze = math.clamp(elapsed / contact, 0, 1)
+				entry.ring.Size = Vector3.new(0.04, 1.5 - squeeze * 1.0, 1.5 - squeeze * 1.0)
+				entry.ring.Transparency = 0.35 + squeeze * 0.65
+				if elapsed >= contact and not entry.splashed then
+					entry.splashed = true
+					splash(entry.position)
+					FishingWaterEffects.Ripple({
+						folder = Workspace,
+						ripples = ripples,
+					}, now, entry.position, 0.55, now, entry.position.Y)
+					if display.playIncome then
+						display.playIncome()
+					end
+				end
+				if elapsed >= PlotFishMotion.ENTRY_DURATION then
+					entry.ring:Destroy()
+					display.entry = nil
+				else
+					pose = PlotFishMotion.SampleEntry(display.boundary, entry.position, pose, display.radius, display.bottom, elapsed)
+					kick = math.max(kick, math.sin(math.pi * math.clamp((elapsed - contact) / 0.25, 0, 1)))
+					bank *= math.clamp((elapsed - contact) / (PlotFishMotion.ENTRY_DURATION - contact), 0, 1)
+				end
+			end
+			pose *= CFrame.Angles(0, 0, bank)
 			display.model:PivotTo(pose * display.bodyToPivot)
 			if not display.animation then
 				display.animation = FishAnimationController.new(display.model, display.started, nil, "SwimLoop")
 			end
-			display.animation:Update("Holding", display.started, now, nil, swimWeight)
+			display.animation:Update("Holding", display.started, now, nil, math.min(1, swimWeight + 0.35 * kick))
 		end
 
 		local held = getHeldTool()

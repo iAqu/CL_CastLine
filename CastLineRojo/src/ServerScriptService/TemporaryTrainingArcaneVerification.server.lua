@@ -1,6 +1,6 @@
 local RunService = game:GetService("RunService")
 if not RunService:IsStudio() or workspace:GetAttribute("StudioUseMockProfiles") ~= true
-	or workspace:GetAttribute("TrainingPolishVerification") ~= true
+	or workspace:GetAttribute("TrainingArcaneVerification") ~= true
 then
 	return
 end
@@ -27,14 +27,14 @@ while not profile and os.clock() < deadline do
 	profile = dataService:GetProfile(player)
 end
 if not profile then
-	workspace:SetAttribute("TrainingPolishQA", "No mock profile")
+	workspace:SetAttribute("TrainingArcaneQA", "No mock profile")
 	return
 end
 
 profile.Data.FishingIntroVersion = Intro.Version
 profile.Data.FishingOnboarding = { Stage = "Complete", Version = Onboarding.Version }
 Onboarding.Publish(player, profile.Data)
-workspace:SetAttribute("TrainingPolishQA", "Ready")
+workspace:SetAttribute("TrainingArcaneQA", "Ready")
 
 local revision
 local timeline = {}
@@ -58,15 +58,15 @@ RunService.Heartbeat:Connect(function()
 	if #timeline > 220 then
 		table.remove(timeline, 1)
 	end
-	workspace:SetAttribute("TrainingPolishQAState", HttpService:JSONEncode(row))
+	workspace:SetAttribute("TrainingArcaneQAState", HttpService:JSONEncode(row))
 end)
-workspace:GetAttributeChangedSignal("TrainingPolishQACommand"):Connect(function()
-	local cmd = workspace:GetAttribute("TrainingPolishQACommand")
+workspace:GetAttributeChangedSignal("TrainingArcaneQACommand"):Connect(function()
+	local cmd = workspace:GetAttribute("TrainingArcaneQACommand")
 	if type(cmd) ~= "string" then
 		return
 	end
 	if string.match(cmd, "^Report") then
-		workspace:SetAttribute("TrainingPolishQATimeline", HttpService:JSONEncode(timeline))
+		workspace:SetAttribute("TrainingArcaneQATimeline", HttpService:JSONEncode(timeline))
 	elseif string.match(cmd, "^Soon") then
 		local state = training:_state(player)
 		if state.active and not state.bonusOffer and not state.bonusActive then
@@ -77,7 +77,7 @@ workspace:GetAttributeChangedSignal("TrainingPolishQACommand"):Connect(function(
 		local character = player.Character
 		local frame = character and plot and Spot.SpawnCFrame(plot, character)
 		if not frame then
-			workspace:SetAttribute("TrainingPolishQA", "Entry unavailable")
+			workspace:SetAttribute("TrainingArcaneQA", "Entry unavailable")
 			return
 		end
 		table.clear(timeline)
@@ -86,6 +86,6 @@ workspace:GetAttributeChangedSignal("TrainingPolishQACommand"):Connect(function(
 		profile.Data.GamePasses.DoubleTrain = false
 		training:_publish(player)
 		character:PivotTo(frame)
-		workspace:SetAttribute("TrainingPolishQA", "Entered training zone")
+		workspace:SetAttribute("TrainingArcaneQA", "Entered training zone")
 	end
 end)

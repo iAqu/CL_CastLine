@@ -256,7 +256,7 @@ caught.sequence.Update = function()
 end
 handoff.controller.testUpdate(caught, caught.caughtAt, 0)
 assert(not caught.sequence.continueLabel.Visible and not caught.hint.Visible)
-local continueAt = caught.caughtAt + introConfig.SuccessHold
+local continueAt = caught.caughtAt + 1.4
 handoff.controller.testUpdate(caught, continueAt - 0.001, 0)
 assert(not caught.sequence.continueLabel.Visible, "Keep the prompt hidden throughout the catch hold")
 handoff.controller.testUpdate(caught, continueAt, 0)

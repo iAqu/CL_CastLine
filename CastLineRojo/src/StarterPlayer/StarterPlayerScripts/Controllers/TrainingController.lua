@@ -20,6 +20,7 @@ local Notification = require(ReplicatedStorage.Modules.NotificationClient)
 local PlotUtil = require(ReplicatedStorage.Modules.PlotWorkspaceUtil)
 local Feedback = require(ReplicatedStorage.Modules.TrainingFeedback)
 local BonusView = require(ReplicatedStorage.Modules.TrainingBonusView)
+local BonusTheme = require(ReplicatedStorage.Modules.TrainingBonusTheme)
 local UIEffects = require(ReplicatedStorage.Modules.TrainingUIEffects)
 local BackpackState = require(ReplicatedStorage.Modules.TrainingBackpackState)
 local Presentation = require(ReplicatedStorage.Modules.TrainingPresentation)
@@ -83,8 +84,7 @@ function Controller:KnitStart()
 	gui.Enabled = false
 	gui.Info.Visible = false
 	-- Keep the animation separate from the button size computed during layout.
-	ButtonAnimation.SetUp(stopButton, nil, true)
-	local stopScale = stopButton:FindFirstChildOfClass("UIScale")
+	ButtonAnimation.SetUpPress(stopButton)
 	stopButton.Visible = true
 	stopButton.Active = true
 	stopButton.Interactable = true
@@ -95,14 +95,6 @@ function Controller:KnitStart()
 		stopAspect.DominantAxis = Enum.DominantAxis.Width
 	end
 	local effects = UIEffects.new(gui)
-	listen(RunService.PreRender, function()
-		effects:UpdateBonusCharacter()
-		for _, other in ipairs(Players:GetPlayers()) do
-			if other.Character then
-				Grip.Update(other.Character)
-			end
-		end
-	end)
 	local backpack = BackpackState.new(playerGui, function()
 		return Gate.IsActive("Fishing") or player:GetAttribute("FishingIntroActive") == true
 	end)
@@ -116,6 +108,7 @@ function Controller:KnitStart()
 	local presentation, entryPlot, closedEntryId = nil, nil, 0
 	local bonusView, pendingBonusId
 	local pendingLevelUpStrength
+	local levelFillEndsAt, pendingRep, liftSample
 	local upgradeDisplay
 	local allowed, allowedPending, fetching, upgrading, stopping = nil, false, false, false, false
 	local fetchAt, elapsed = 0, 0
@@ -138,10 +131,7 @@ function Controller:KnitStart()
 		presentation:Stop()
 		entryPlot = nil
 		pendingLevelUpStrength = nil
-		if stopScale and gui.Enabled then
-			-- The GUI can close before MouseLeave fires.
-			TweenService:Create(stopScale, TweenInfo.new(0), { Scale = 1 }):Play()
-		end
+		levelFillEndsAt, pendingRep, liftSample = nil, nil, nil
 		gui.Enabled = false
 		Gate.SetActive("Training", self, false)
 		backpack:SetActive(false)
@@ -191,7 +181,7 @@ function Controller:KnitStart()
 	end
 	local cancelEntry
 	local function flushLevelUp()
-		if pendingLevelUpStrength == nil or not gui.Enabled or not presentation:PlayLevelUp() then
+		if levelFillEndsAt or pendingLevelUpStrength == nil or not gui.Enabled or not presentation:PlayLevelUp() then
 			return
 		end
 		local strength = pendingLevelUpStrength
@@ -199,6 +189,17 @@ function Controller:KnitStart()
 		local character = player.Character
 		local root = character and character:FindFirstChild("HumanoidRootPart")
 		effects:LevelUp(strength, root)
+	end
+	local function showProgress(value, instant)
+		xpBar.LevelLabel.Text = "Level " .. value.level
+		xpBar.XPLabel.Text = if value.xpToNextLevel > 0
+			then NumberUtil.FormatNumberStartKWithDecimal(value.xp, 1) .. "/" .. NumberUtil.FormatNumberStartKWithDecimal(
+				value.xpToNextLevel,
+				1
+			)
+			else "MAX"
+		local ratio = if value.xpToNextLevel > 0 then math.clamp(value.xp / value.xpToNextLevel, 0, 1) else 1
+		effects:SetFill(ratio, instant)
 	end
 	local function apply(value)
 		if not alive or not value or (snapshot and value.revision <= snapshot.revision) then
@@ -241,26 +242,37 @@ function Controller:KnitStart()
 				end
 			end
 		end
-		xpBar.LevelLabel.Text = "Level " .. value.level
-		xpBar.XPLabel.Text = if value.xpToNextLevel > 0
-			then NumberUtil.FormatNumberStartKWithDecimal(value.xp, 1) .. "/" .. NumberUtil.FormatNumberStartKWithDecimal(
-				value.xpToNextLevel,
-				1
-			)
-			else "MAX"
-		local ratio = if value.xpToNextLevel > 0 then math.clamp(value.xp / value.xpToNextLevel, 0, 1) else 1
-		effects:SetFill(ratio, instantFill)
-		local character = player.Character
-		local root = character and character:FindFirstChild("HumanoidRootPart")
-		if gui.Enabled and change.xp > 0 then
-			local boosted = value.bonusActive and value.bonusActive.endsAt > workspace:GetServerTimeNow()
-			effects:Rep(change.xp, root, if boosted then BonusView.Accent else nil)
-		end
 		if change.levels > 0 and id and id == presentedId and id == previousEntryId then
 			pendingLevelUpStrength = (pendingLevelUpStrength or 0) + change.strength
+			if gui.Enabled and not levelFillEndsAt then
+				levelFillEndsAt = os.clock() + 0.15
+				effects:SetFill(1, false, 0.15)
+			end
+		end
+		if not levelFillEndsAt then
+			showProgress(value, instantFill)
 			flushLevelUp()
 		end
+		if gui.Enabled and change.xp > 0 then
+			local boosted = value.bonusActive and value.bonusActive.endsAt > workspace:GetServerTimeNow()
+			pendingRep = {
+				xp = change.xp + (if pendingRep then pendingRep.xp else 0),
+				accent = if boosted then BonusTheme.Accent else nil,
+				deadline = if pendingRep then pendingRep.deadline else os.clock() + 0.12,
+			}
+		end
 		refreshUpgrade()
+	end
+	local function flushTimedFeedback(now, root, peak)
+		if pendingRep and (peak or now >= pendingRep.deadline) then
+			effects:Rep(pendingRep.xp, root, pendingRep.accent)
+			pendingRep = nil
+		end
+		if levelFillEndsAt and now >= levelFillEndsAt then
+			levelFillEndsAt = nil
+			showProgress(snapshot, true)
+			flushLevelUp()
+		end
 	end
 	cancelEntry = function(id)
 		closedEntryId = math.max(closedEntryId, id)
@@ -286,6 +298,7 @@ function Controller:KnitStart()
 				pendingBonusId = nil
 			end
 		end)
+		return true
 	end, function(endsAt)
 		local character = player.Character
 		effects:Bonus(character and character:FindFirstChild("HumanoidRootPart"), endsAt)
@@ -509,6 +522,47 @@ function Controller:KnitStart()
 		end
 	end)
 	listen(service.Changed, apply)
+	listen(RunService.PreRender, function()
+		effects:UpdateBonusCharacter()
+		for _, other in ipairs(Players:GetPlayers()) do
+			if other.Character then
+				Grip.Update(other.Character)
+			end
+		end
+		if not gui.Enabled or not snapshot or not snapshot.active then
+			liftSample = nil
+			return
+		end
+		local now = os.clock()
+		local character = player.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		local barbell = character and character:FindFirstChild("TrainingBarbell")
+		local handle = barbell and barbell:IsA("Model") and barbell.PrimaryPart
+		local peak = false
+		if handle and root and root:IsA("BasePart") then
+			local height = root.CFrame:PointToObjectSpace(handle.Position).Y / character:GetScale()
+			if not liftSample or liftSample.handle ~= handle then
+				liftSample = { handle = handle, previous = height, low = height, peakAt = -math.huge }
+			end
+			local sample = liftSample
+			local delta = height - sample.previous
+			sample.previous = height
+			if delta < -0.004 and sample.rising then
+				sample.rising, sample.low = false, height
+				if now - sample.peakAt >= 0.14 then
+					sample.peakAt, peak = now, true
+					effects:RepImpact(barbell)
+				end
+			elseif delta > 0.004 and height - sample.low >= 0.12 then
+				sample.rising = true
+			elseif not sample.rising then
+				sample.low = math.min(sample.low, height)
+			end
+		else
+			liftSample = nil
+		end
+		flushTimedFeedback(now, root, peak)
+	end)
 	listen(Knit.GetService("PlayerDataService").WinsChanged, function(value)
 		balance = value
 		refreshUpgrade()

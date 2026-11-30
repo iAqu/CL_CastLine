@@ -7,6 +7,8 @@ local PlotWorkspaceUtil = require(script.Parent.PlotWorkspaceUtil)
 local PlotFishMotion = {
 	FOLDER_NAME = "PlacedFish",
 	MOVE_ATTRIBUTE = "MoveState",
+	ENTRY_DURATION = 0.45,
+	ENTRY_CONTACT = 0.18,
 }
 
 -- Match StealEgg: constrain the body center, allowing fins and tails past the fence.
@@ -46,6 +48,7 @@ function PlotFishMotion.GetGeometry(item, weight: number, boundary: BasePart)
 		template = template,
 		scale = scale,
 		radius = metrics.radius * scale,
+		bottom = metrics.bottom * scale,
 		height = boundary.Size.Y * 0.5 + FLOAT_HEIGHT - metrics.bottom * scale,
 	}
 end
@@ -215,6 +218,36 @@ end
 function PlotFishMotion.GetSurfacePoint(boundary: BasePart, point: Vector3): Vector3
 	local center = clampToSwimArea(boundary, point)
 	return boundary.CFrame:PointToWorldSpace(center + Vector3.new(0, boundary.Size.Y * 0.5 + 0.7, 0))
+end
+
+function PlotFishMotion.SwimAccent(move: Move, now: number): (number, number)
+	local elapsed = math.max(0, now - move.startedAt)
+	local turnTime = math.min(0.4, move.duration)
+	local turn = math.clamp(elapsed / math.max(turnTime, 0.001), 0, 1)
+	local yawDelta = (move.targetYaw - move.fromYaw + math.pi) % (2 * math.pi) - math.pi
+	local bank = math.rad(8) * math.clamp(yawDelta / (math.pi * 0.5), -1, 1) * math.sin(math.pi * turn)
+	local kick = if move.swimming then math.sin(math.pi * math.clamp(elapsed / 0.25, 0, 1)) else 0
+	return bank, kick
+end
+
+function PlotFishMotion.SampleEntry(boundary, position, swim, radius, bottom, elapsed)
+	local up = boundary.CFrame.UpVector
+	local localPoint = boundary.CFrame:PointToObjectSpace(position)
+	local half = boundary.Size * 0.5
+	local clearance = math.max(0, math.min(half.X - math.abs(localPoint.X), half.Z - math.abs(localPoint.Z)) - radius)
+	local travel = math.min(clearance, 0.9)
+	local hit = position - up * bottom
+	if elapsed < PlotFishMotion.ENTRY_CONTACT then
+		local alpha = math.clamp(elapsed / PlotFishMotion.ENTRY_CONTACT, 0, 1)
+		local lift = math.clamp(radius * 0.35, 1.3, 3.2) * (1 - alpha * alpha)
+		local point = hit + up * lift - swim.LookVector * (travel * (1 - alpha))
+		return CFrame.new(point) * swim.Rotation
+	end
+	local alpha = math.clamp((elapsed - PlotFishMotion.ENTRY_CONTACT)
+		/ (PlotFishMotion.ENTRY_DURATION - PlotFishMotion.ENTRY_CONTACT), 0, 1)
+	local dip = math.sin(math.pi * alpha) * 0.35 * (1 - alpha)
+	local point = hit:Lerp(swim.Position, smooth(alpha)) - up * dip
+	return CFrame.new(point) * swim.Rotation
 end
 
 return PlotFishMotion

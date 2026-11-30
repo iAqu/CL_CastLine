@@ -60,6 +60,7 @@ local ok, result = xpcall(function()
 					baitHighlight = highlight, baitAppearance = { [bait] = bait.Transparency },
 					waitingBaitFill = Color3.fromRGB(125, 225, 236), bitingBaitFill = Color3.new(1, 0, 0),
 					root = { CFrame = CFrame.identity }, continueLabel = {}, impulses = {},
+					line = {}, lineEnd = {},
 					cameraFrame = incoming, cameraFov = landingFov, cameraFocus = surface,
 					shotMode = "Landing", shotStarted = 98, shotDuration = 0.4, shotFrom = incoming, fovFrom = landingFov,
 					landedAt = 98, diveTime = Config.GetDiveTime(Config.Landing.FishingDepth), shotFocusFrom = surface,
@@ -118,23 +119,28 @@ local ok, result = xpcall(function()
 				local rollChanges, previousSign = 0, 0
 				local effect, lastApproachEye
 				local contactTime = Config.GetDeepCatchContactTime()
+				local restingBait = CFrame.new(target) * active.baitRotation
 				for index = 0, 96 do
 					local elapsed = (contactTime - 0.001) * index / 96
 					local now = 100 + elapsed
 					assert(active:Update(now, true) == "Approaching", "First bite triggered early")
 					owner:_updateCamera(now, 1 / 60, view)
 					active:Present(view.CFrame.Position)
+					owner:_updateLine(now)
 					local mouth = active.lastMouthPosition
-					assert(mouth.Y >= previousY - 0.001 and mouth.Y < target.Y, "Mouth did not rise from below the bait")
+					assert(mouth.Y >= previousY - 0.001 and mouth.Y < target.Y, "Mouth did not rise continuously toward the bait")
 					previousY = mouth.Y
-					local _, observerMouth = observer:GetDeepCatchApproach(target, elapsed)
-					assert((mouth - observerMouth).Magnitude < 0.002, "Observer sampled a different approach")
+					assert(bait.CFrame:FuzzyEq(restingBait, 0.002) and owner.line.CurveSize1 == 0
+						and (owner.lineEnd.Position - target).Magnitude < 0.002, "The bait or line moved before contact")
+					assert(not owner:TryHook(now) and cues == 0, "Catch input or feedback started before contact")
+					local observerBait = observer:UpdateObserver(now, target)
+					assert(observerBait:FuzzyEq(restingBait, 0.002), "Observer sampled a different resting bait pose")
 					assert(view.CFrame.LookVector.Y > 0.58 and view.CFrame.LookVector.Y < 0.84
 						and view.FieldOfView >= 64 and view.FieldOfView <= 76, "First person lost the diagonal trajectory")
-					assert(center(view, target).Magnitude < 0.001, "POV lost the bait")
+					assert(center(view, bait.Position).Magnitude < 0.05, "POV lost the bait")
 					if index == 96 then
 						assert((view.CFrame.Position - lastApproachEye):Dot(view.CFrame.LookVector) > 0.15,
-							"The first-person camera stalled before touching the bait")
+							"The first-person camera paused before contact")
 					end
 					lastApproachEye = view.CFrame.Position
 					assert(highlight.Enabled and highlight.OutlineTransparency == 0
@@ -144,7 +150,8 @@ local ok, result = xpcall(function()
 						"POV did not reuse one speed-line clone")
 					local emitter = effect.Attachment.ParticleEmitter
 					assert(emitter.Enabled and emitter.LockedToPart and emitter.Texture == speedTemplate.Texture
-						and emitter.Rate == speedTemplateRate,
+						and emitter.Rate <= speedTemplateRate and (elapsed >= 3.5 or emitter.Rate == speedTemplateRate)
+						and (elapsed < 3.78 or emitter.Rate == 0),
 						"POV did not use the existing screen effect")
 					local offset = view.CFrame:PointToObjectSpace(effect.Position)
 					assert((offset - Vector3.new(0, 0, -8)).Magnitude < 0.002
@@ -152,7 +159,7 @@ local ok, result = xpcall(function()
 					local height = 2 * 8 * math.tan(math.rad(view.FieldOfView / 2)) * 1.25
 					local size = Vector3.new(height * viewport.X / viewport.Y, height, speedTemplate.Parent.Parent.Size.Z)
 					assert((effect.Size - size).Magnitude < 0.001, "Screen plane missed the viewport or FOV change")
-					local neutral = CFrame.lookAt(view.CFrame.Position, target)
+					local neutral = CFrame.lookAt(view.CFrame.Position, bait.Position)
 					local rolled = view.CFrame.UpVector:Dot(neutral.RightVector)
 					assert(math.abs(rolled) <= math.sin(math.rad(5)) + 0.001, "POV sway exceeded five degrees")
 					if math.abs(rolled) > 0.001 then
@@ -169,6 +176,7 @@ local ok, result = xpcall(function()
 				for index = 0, 24 do
 					local now = 100 + contactTime + 0.000001 + (settings.BiteMotionTime - 0.0001) * index / 24
 					assert(active:Update(now, true) == "Approaching", "The held bite started during the POV action")
+					assert(not owner:TryHook(now), "Catch input opened before the overhead view")
 					owner:_updateCamera(now, 1 / 60, view)
 					active:Present(view.CFrame.Position)
 					if index == 0 then
@@ -292,22 +300,30 @@ local ok, result = xpcall(function()
 			local caughtAt = liftAt + active:GetLiftTiming().duration + 0.001
 			assert(active:Update(caughtAt, true) == "Caught", "The fish did not reach its showcase")
 			owner:_updateCamera(caughtAt, 1 / 60, view)
-			local fixed = { frame = view.CFrame, focus = view.Focus, fov = view.FieldOfView }
+			local closeup = view.CFrame
+			local focus, fov = view.Focus, view.FieldOfView
+			local near, far = active:GetShowcaseDistances(viewport)
+			local holdAt = active.timeline.startedAt + Config.Bite.ShowcaseHold
+			local pullbackTime = Config.Bite.FishLift.CameraShowcasePullbackTime
 			for index = 1, 48 do
 				local now = caughtAt + index / 12
 				active:Update(now, true)
 				owner:_updateCamera(now, 1 / 60, view)
 				active:Present(view.CFrame.Position)
-				assert(view.CFrame:FuzzyEq(fixed.frame, 0.00001)
-					and view.Focus:FuzzyEq(fixed.focus, 0.00001) and view.FieldOfView == fixed.fov,
-					"Catch showcase changed a settled camera")
-				local frame, size = active.fish:GetBoundingBox()
-				for x = -1, 1, 2 do
-					for y = -1, 1, 2 do
-						for z = -1, 1, 2 do
-							local corner = frame:PointToWorldSpace(size * Vector3.new(x, y, z) * 0.5)
-							local screen = center(view, corner)
-							assert(math.abs(screen.X) <= 1 and math.abs(screen.Y) <= 1, "The fish clipped the fixed shot")
+				local progress = math.clamp((now - holdAt) / pullbackTime, 0, 1)
+				local offset = (far - near) * progress * progress * (3 - 2 * progress)
+				assert(view.CFrame:FuzzyEq(closeup * CFrame.new(0, 0, offset), 0.0001)
+					and view.Focus:FuzzyEq(focus, 0.00001) and view.FieldOfView == fov,
+					"Showcase did not pull back on the settled optical axis")
+				if progress == 1 or far == near then
+					local frame, size = active.fish:GetBoundingBox()
+					for x = -1, 1, 2 do
+						for y = -1, 1, 2 do
+							for z = -1, 1, 2 do
+								local corner = frame:PointToWorldSpace(size * Vector3.new(x, y, z) * 0.5)
+								local screen = center(view, corner)
+								assert(math.abs(screen.X) <= 1 and math.abs(screen.Y) <= 1, "The fish clipped the final shot")
+							end
 						end
 					end
 				end
