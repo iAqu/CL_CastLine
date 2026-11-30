@@ -485,6 +485,13 @@ local Config = {
 			CameraShowcasePullbackEnabled = false,
 			CameraShowcasePullbackTime = 1,
 			CameraShowcaseEdgePadding = 0.25,
+			CameraShowcaseFrame = {
+				Horizontal = 0.88,
+				AboveCenter = 0.64,
+				BelowCenter = 0.56,
+				SlenderRatio = 3,
+				SlenderBodyFraction = 0.65,
+			},
 			CameraPullbackStartSize = 6,
 			CameraPullbackPerStud = 0.3,
 			CameraMaxPullback = 8,

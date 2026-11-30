@@ -9,7 +9,7 @@ local source = read("src/ReplicatedFirst/CriticalResourcePreloader.lua")
 local function node(class, name, properties, children)
 	local object = properties or {}
 	object.Name, object.ClassName, object.children = name, class, children or {}
-	function object:IsA(kind) return kind == self.ClassName end
+	function object:IsA(kind) return kind == self.ClassName or kind == "Decal" and self.ClassName == "Texture" end
 	function object:FindFirstChild(childName, recursive)
 		for _, child in ipairs(self.children) do
 			if child.Name == childName then return child end
@@ -35,6 +35,9 @@ local function node(class, name, properties, children)
 	function object:WaitForChild(childName) return self:FindFirstChild(childName) end
 	function object:GetFullName() return self.Name end
 	function object:Destroy() self.destroyed = true end
+	function object:GetChildren() return self.children end
+	function object:Clone() return table.clone(self) end
+	for _, child in ipairs(object.children) do child.Parent = object end
 	return object
 end
 local function folder(name, children) return node("Folder", name, {}, children) end
@@ -105,17 +108,38 @@ local function harness(options)
 	local replicatedFirst = folder("ReplicatedFirst", { folder("Data", { baits }) })
 	if not options.noMenu then table.insert(replicatedFirst.children, folder("LoadingScreenMenu", { image("Logo", 107) })) end
 	local soundService = folder("SoundService", { sound("Whoosh", 108), sound("Click", 109) })
+	local world = folder("Workspace", {})
+	if options.shore then
+		local texture = node("Texture", "Texture", { Texture = "rbxassetid://403", LocalTransparencyModifier = 0 })
+		local visuals = folder("ShoreVisuals", {})
+		local shore = folder("Shore", { visuals })
+		local pond = folder("RoundPondPrototype", { shore })
+		table.insert(world.children, pond)
+		h.visuals, h.originals, h.texture = {}, {}, texture
+		for i, name in ipairs({ "Surface", "OrangeWall", "BrownWall" }) do
+			local original = node("UnionOperation", "Union", { Transparency = 0, LocalTransparencyModifier = 0 },
+				if i == 1 and not options.lateTexture then { texture } else {})
+			original.Parent = shore
+			local link = node("ObjectValue", "OriginalUnion", { Value = original })
+			local mesh = node("MeshPart", name, { MeshId = "rbxassetid://" .. (399 + i), Transparency = 1 }, { link })
+			mesh.Parent = visuals
+			table.insert(visuals.children, mesh)
+			table.insert(h.originals, original)
+			table.insert(h.visuals, mesh)
+		end
+	end
 	local loaded = options.gameLoaded ~= false
 	function h.setLoaded(value) loaded = value end
 	h.storage, h.gui, h.config, h.icon = storage, gui, config, icon
 	local services = {
-		ReplicatedStorage = storage, ReplicatedFirst = replicatedFirst, SoundService = soundService,
+		ReplicatedStorage = storage, ReplicatedFirst = replicatedFirst, SoundService = soundService, Workspace = world,
+		RunService = { RenderStepped = { Wait = function() taskApi.wait(0.01) end } },
 		Players = { LocalPlayer = folder("Player", { gui }) },
 		ContentProvider = { PreloadAsync = function(_, assets, callback)
 			local call = { at = h.now, ids = {} }
 			table.insert(h.calls, call)
 			for _, asset in ipairs(assets) do
-				local id = asset.SoundId or asset.AnimationId or asset.Image or asset.Texture
+				local id = asset.SoundId or asset.AnimationId or asset.Image or asset.Texture or asset.MeshId
 				table.insert(call.ids, id)
 				h.attempts[id] = (h.attempts[id] or 0) + 1
 				local result, delay = "Success", 0
@@ -129,7 +153,8 @@ local function harness(options)
 				if result == "throw" then error("Network error") end
 				if result ~= "silent" then
 					-- 图片的回调 URL 可以不同于传入的 ID。
-					callback("resolved:" .. id, result)
+					local callbackId = if asset.MeshId and result ~= "texture only" then id else "resolved:" .. id
+					callback(callbackId, if result == "texture only" then "Success" else result)
 				end
 			end
 		end },
@@ -293,6 +318,43 @@ assert(h.preloader.GetStatus().phase == "Ready" and h.preloader.GetStatus().load
 	"Background errors must not change critical readiness or progress")
 assert(#h.warnings == 1 and h.attempts["rbxassetid://301"] == 1)
 
+h = harness({
+	shore = true, lateTexture = true, gameLoaded = false,
+	fetch = function(id) return "Success", if id == "rbxassetid://400" then 0.8 else 0 end,
+})
+h.preloader.Start()
+h.advance(0.3)
+assert(h.attempts["rbxassetid://400"] == 1 and h.preloader.GetStatus().phase == "Loading")
+table.insert(h.originals[1].children, h.texture)
+h.setLoaded(true)
+h.advance(0.75)
+assert(h.preloader.GetStatus().phase == "Loading" and h.visuals[1].Transparency == 1)
+h.advance(1)
+assert(h.preloader.GetStatus().phase == "Ready" and h.attempts["rbxassetid://403"] == 1)
+local entered = false
+local swap = coroutine.create(function() entered = h.preloader.SwapInShoreVisuals() end)
+for _ = 1, 2 do
+	assert(coroutine.resume(swap))
+	assert(not entered and h.visuals[1].Transparency == 0 and h.originals[1].LocalTransparencyModifier == 0)
+end
+assert(coroutine.resume(swap) and entered and h.texture.LocalTransparencyModifier == 1)
+for _, original in ipairs(h.originals) do assert(original.LocalTransparencyModifier == 1) end
+
+for _, result in ipairs({ "Failure", "hang", "texture only" }) do
+	h = harness({
+		shore = true,
+		fetch = function(id) return if id == "rbxassetid://400" then result else "Success" end,
+	})
+	h.preloader.Start()
+	h.advance(5)
+	assert(h.preloader.GetStatus().phase == (if result == "hang" then "TimedOut" else "Failed"))
+	assert(#h.warnings == 1 and h.warnings[1]:find("rbxassetid://400", 1, true))
+	assert(not h.preloader.SwapInShoreVisuals() and h.texture.LocalTransparencyModifier == 0)
+	for i, original in ipairs(h.originals) do
+		assert(original.LocalTransparencyModifier == 0 and h.visuals[i].Transparency == 1)
+	end
+end
+
 -- 执行真实加载界面的就绪分支，数据和 Controller 已就绪也不能跳过资源门控。
 local screen = read("src/ReplicatedFirst/LoadingScreen.client.lua")
 local targetFunction = assert(screen:match("(local function getLoadingTarget%(%)%s*:%s*%(number, string, boolean%).-)\nlocalPlayer:SetAttribute"))
@@ -323,3 +385,7 @@ assert(not canEnter)
 local start = assert(screen:find("CriticalResourcePreloader.Start()", 1, true))
 assert(start < assert(screen:find('ReplicatedFirst:WaitForChild("LoadingScreenMenu", 15)', 1, true)),
 	"Start preloads before presentation lookup and its failure exits")
+local readyBranch = assert(screen:match("if ready then\n.-\n\tend"))
+assert(assert(readyBranch:find("CriticalResourcePreloader.SwapInShoreVisuals()", 1, true))
+	< assert(readyBranch:find("LoadingAttributes.LOADING_BASE_READY, true", 1, true)),
+	"Draw shore before handing off to gameplay or the intro")

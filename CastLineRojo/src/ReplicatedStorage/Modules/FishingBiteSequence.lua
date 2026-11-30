@@ -963,17 +963,12 @@ local function rotationTravel(first, second, angle)
 	return first * loss + second * sine, second * loss + first * sine
 end
 
-function FishingBiteSequence:GetShowcaseDistances(viewport)
-	local settings = Settings.FishLift
-	local bounds = self.presentationBounds
-	local low, high = bounds.minimum, bounds.maximum
-	local halfX, halfY, halfZ = (high.X - low.X) * 0.5, (high.Y - low.Y) * 0.5, (high.Z - low.Z) * 0.5
+local function showcaseMotionPadding(low, high, radius, mouth)
 	local reachX = math.max(math.abs(low.X), math.abs(high.X))
 	local reachY = math.max(math.abs(low.Y), math.abs(high.Y))
 	local reachZ = math.max(math.abs(low.Z), math.abs(high.Z))
 	local boxRadius = math.sqrt(reachX ^ 2 + reachY ^ 2 + reachZ ^ 2)
-	local rigPadding = math.max(0, self.presentationRadius - boxRadius)
-	local mouth = self.mouthOffset
+	local rigPadding = math.max(0, radius - boxRadius)
 	local pivotX = math.max(math.abs(low.X - mouth.X), math.abs(high.X - mouth.X)) + rigPadding
 	local pivotY = math.max(math.abs(low.Y - mouth.Y), math.abs(high.Y - mouth.Y)) + rigPadding
 	local pivotZ = math.max(math.abs(low.Z - mouth.Z), math.abs(high.Z - mouth.Z)) + rigPadding
@@ -981,10 +976,16 @@ function FishingBiteSequence:GetShowcaseDistances(viewport)
 	local rollX, rollY = rotationTravel(pivotX, pivotY, showcaseAngle(3))
 	local yawX, yawZ = rotationTravel(pivotX + rollX, pivotZ, showcaseAngle(2))
 	local pitchY, pitchZ = rotationTravel(pivotY + rollY, pivotZ + yawZ, showcaseAngle(1))
+	return rigPadding + rollX + yawX, rigPadding + rollY + pitchY, rigPadding + yawZ + pitchZ
+end
+
+function FishingBiteSequence:GetShowcaseDistances(viewport)
+	local settings = Settings.FishLift
+	local bounds = self.presentationBounds
+	local low, high = bounds.minimum, bounds.maximum
+	local halfX, halfY, halfZ = (high.X - low.X) * 0.5, (high.Y - low.Y) * 0.5, (high.Z - low.Z) * 0.5
+	local padX, padY, padZ = showcaseMotionPadding(low, high, self.presentationRadius, self.mouthOffset)
 	local scale = self.catchScale or self.defaultScale or 1
-	local padX = rigPadding + rollX + yawX
-	local padY = rigPadding + rollY + pitchY
-	local padZ = rigPadding + yawZ + pitchZ
 	local front = self.fishConfig and self.fishConfig.DisplayFacing == "Front"
 	local extentX, extentY, extentZ = halfX + padX, halfY + padY, halfZ + padZ
 	local bodyHeight = if self.uprightSwimmer then extentY else extentZ
@@ -1002,6 +1003,91 @@ function FishingBiteSequence:GetShowcaseDistances(viewport)
 	local required = depth + padding + math.max(width / (tangent * aspect), height / tangent)
 	local far = if required > near + 1e-6 then required else near
 	return near, far
+end
+
+local function fitShowcaseBox(bodyInView, low, high, horizontal, vertical, frameSettings, scale)
+	local screenDistance, framedDistance, nearestDepth = 0, 0, 0
+	for _, x in { low.X, high.X } do
+		for _, y in { low.Y, high.Y } do
+			for _, z in { low.Z, high.Z } do
+				local point = bodyInView:PointToWorldSpace(Vector3.new(x * scale, y * scale, z * scale))
+				local width, height = math.abs(point.X) / horizontal, math.abs(point.Y) / vertical
+				local verticalRoom = if point.Y >= 0 then frameSettings.AboveCenter else frameSettings.BelowCenter
+				-- 后退后该角点的深度为 distance - point.Z。
+				nearestDepth = math.max(nearestDepth, point.Z)
+				screenDistance = math.max(screenDistance, point.Z + math.max(width, height))
+				framedDistance = math.max(framedDistance,
+					point.Z + math.max(width / frameSettings.Horizontal, height / verticalRoom))
+			end
+		end
+	end
+	return screenDistance, framedDistance, nearestDepth
+end
+
+local function isSlenderShowcase(bodyInView, size, coreSize, settings)
+	local axis = bodyInView.ZVector
+	if math.abs(axis.Z) >= 0.5 then
+		return false
+	end
+	local projectedAxisLength = math.sqrt(axis.X ^ 2 + axis.Y ^ 2)
+	local x, y = bodyInView.XVector, bodyInView.YVector
+	local widthFromX = math.abs(axis.X * x.Y - axis.Y * x.X) / projectedAxisLength
+	local widthFromY = math.abs(axis.X * y.Y - axis.Y * y.X) / projectedAxisLength
+	local length = size.Z * projectedAxisLength
+	local visibleWidth = size.X * widthFromX + size.Y * widthFromY
+	if length >= visibleWidth * settings.SlenderRatio then
+		return true
+	end
+	if coreSize and coreSize.Z >= size.Z * settings.SlenderBodyFraction then
+		-- 主部件覆盖大部分鱼身时，用鱼身宽度识别长条鱼，鳍仍计入实际取景边界。
+		local coreWidth = coreSize.X * widthFromX + coreSize.Y * widthFromY
+		return visibleWidth < length * 0.5 and coreSize.Z * projectedAxisLength >= coreWidth * settings.SlenderRatio
+	end
+	return false
+end
+
+function FishingBiteSequence:GetShowcaseRetreat(viewport, near, bodyInView)
+	local scale = self:_scaleAt("Caught", 0)
+	local cached = self.showcaseRetreat
+	if cached and cached.viewport == viewport and cached.near == near and cached.scale == scale
+		and cached.bodyInView == bodyInView
+	then
+		return cached.distance
+	end
+
+	local settings = Settings.FishLift.CameraShowcaseFrame
+	local bounds = self.presentationBounds
+	local low, high = bounds.minimum, bounds.maximum
+	local vertical = math.tan(math.rad(Settings.ShowcaseFov * 0.5))
+	local horizontal = vertical * math.max(viewport.X, 1) / math.max(viewport.Y, 1)
+	local screenDistance = fitShowcaseBox(bodyInView, low, high, horizontal, vertical, settings, scale)
+	local retreat = 0
+	if screenDistance > near then
+		-- 原近景已容纳落定鱼体时保留原镜头。需要退开时再为摆动和结果文字留空间。
+		local mouth = self.mouthOffset
+		local padX, padY, padZ = showcaseMotionPadding(low, high, self.presentationRadius, mouth)
+		local paddedLow = Vector3.new(low.X - padX, low.Y - padY, low.Z - padZ)
+		local paddedHigh = Vector3.new(high.X + padX, high.Y + padY, high.Z + padZ)
+		local _, fitDistance, nearestDepth = fitShowcaseBox(
+			bodyInView, paddedLow, paddedHigh, horizontal, vertical, settings, scale
+		)
+		local size = Vector3.new(high.X - low.X, high.Y - low.Y, high.Z - low.Z)
+		local primary = self.template and self.template.PrimaryPart
+		if isSlenderShowcase(bodyInView, size, primary and primary.Size, settings) then
+			-- 鱼嘴靠哪一端，就保留那一端的完整横截面和靠近鱼头的长度。
+			local keepLength = size.Z * settings.SlenderBodyFraction
+			if math.abs(mouth.Z - low.Z) <= math.abs(mouth.Z - high.Z) then
+				paddedHigh = Vector3.new(paddedHigh.X, paddedHigh.Y, low.Z + keepLength + padZ)
+			else
+				paddedLow = Vector3.new(paddedLow.X, paddedLow.Y, high.Z - keepLength - padZ)
+			end
+			local _, headFit = fitShowcaseBox(bodyInView, paddedLow, paddedHigh, horizontal, vertical, settings, scale)
+			fitDistance = headFit
+		end
+		retreat = math.max(0, fitDistance - near, nearestDepth + Settings.ShowcasePadding - near)
+	end
+	self.showcaseRetreat = { viewport = viewport, near = near, scale = scale, bodyInView = bodyInView, distance = retreat }
+	return retreat
 end
 
 function FishingBiteSequence:GetShowcaseHeight()

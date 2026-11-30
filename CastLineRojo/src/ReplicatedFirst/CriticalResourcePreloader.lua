@@ -2,7 +2,9 @@ local ContentProvider = game:GetService("ContentProvider")
 local Players = game:GetService("Players")
 local ReplicatedFirst = game:GetService("ReplicatedFirst")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 local SoundService = game:GetService("SoundService")
+local Workspace = game:GetService("Workspace")
 
 local Preloader = {}
 local WAIT_SECONDS = 5
@@ -14,6 +16,9 @@ local loaded, total = 0, 0
 local missing = {}
 local readModules = {}
 local collectionFailed = false
+local shoreVisuals = {}
+local shoreSwapped = false
+local SHORE_MESH_NAMES = { "Surface", "OrangeWall", "BrownWall" }
 
 local function contentId(value)
 	if type(value) == "number" then
@@ -70,17 +75,19 @@ local function preloadRecord(record)
 			break
 		end
 		local callbacks, succeeded = 0, true
+		local receivedMesh = record.meshId == nil
 		local ok = pcall(function()
-			ContentProvider:PreloadAsync({ record.asset }, function(_, status)
+			ContentProvider:PreloadAsync({ record.asset }, function(id, status)
 				callbacks += 1
 				succeeded = succeeded and status == Enum.AssetFetchStatus.Success
+				receivedMesh = receivedMesh or contentId(id) == record.meshId
 			end)
 		end)
 		checkDeadline()
 		if phase ~= "Loading" then
 			break
 		end
-		if ok and callbacks > 0 and succeeded then
+		if ok and callbacks > 0 and succeeded and receivedMesh then
 			record.loaded = true
 			loaded += 1
 			break
@@ -94,18 +101,65 @@ end
 
 local function add(value, className, property, asset)
 	local id = contentId(value)
-	if not id or records[id] or phase ~= "Loading" then
-		return
+	if not id or phase ~= "Loading" then
+		return nil
+	end
+	if records[id] then
+		return records[id]
 	end
 	local owned = asset == nil
 	if owned then
 		asset = Instance.new(className)
 		asset[property] = id
 	end
-	local record = { asset = asset, owned = owned, loaded = false, done = false }
+	local record = {
+		asset = asset,
+		owned = owned,
+		loaded = false,
+		done = false,
+		meshId = if className == "MeshPart" then id else nil,
+	}
 	records[id] = record
 	total += 1
 	task.spawn(preloadRecord, record)
+	return record
+end
+
+local function collectShore()
+	local shore = find(Workspace, "RoundPondPrototype", "Shore")
+	local visuals = find(shore, "ShoreVisuals")
+	if not visuals then
+		return
+	end
+	for _, name in ipairs(SHORE_MESH_NAMES) do
+		local mesh = visuals:FindFirstChild(name)
+		local link = find(mesh, "OriginalUnion")
+		local original = if link and link:IsA("ObjectValue") then link.Value else nil
+		if not mesh or not mesh:IsA("MeshPart") or not original or not original:IsA("UnionOperation")
+			or original.Parent ~= shore or not contentId(mesh.MeshId)
+		then
+			table.insert(missing, "ShoreVisuals." .. name)
+			continue
+		end
+
+		if not shoreVisuals[name] then
+			local assets = { add(mesh.MeshId, "MeshPart", "MeshId", mesh) }
+			local decals = {}
+			for _, child in ipairs(original:GetChildren()) do
+				if child:IsA("Decal") then
+					table.insert(decals, child)
+					local record = add(child.Texture, "ImageLabel", "Image", child)
+					if record then
+						table.insert(assets, record)
+					end
+				end
+			end
+			-- The original can arrive before its decals during initial replication.
+			if phase == "Loading" and game:IsLoaded() then
+				shoreVisuals[name] = { mesh = mesh, original = original, assets = assets, decals = decals }
+			end
+		end
+	end
 end
 
 local function scan(root, background)
@@ -158,6 +212,7 @@ end
 
 local function collectCritical()
 	missing = {}
+	collectShore()
 	local function required(root, label)
 		if not root then
 			table.insert(missing, label)
@@ -290,6 +345,43 @@ end
 function Preloader.GetStatus()
 	checkDeadline()
 	return { phase = phase, loaded = loaded, total = total }
+end
+
+function Preloader.SwapInShoreVisuals()
+	if shoreSwapped then
+		return true
+	end
+	for _, name in ipairs(SHORE_MESH_NAMES) do
+		local visual = shoreVisuals[name]
+		if not visual or not visual.mesh.Parent or not visual.original.Parent then
+			return false
+		end
+		for _, record in ipairs(visual.assets) do
+			if not record.loaded then
+				return false
+			end
+		end
+	end
+
+	shoreSwapped = true
+	for _, name in ipairs(SHORE_MESH_NAMES) do
+		local visual = shoreVisuals[name]
+		visual.mesh.Transparency = visual.original.Transparency
+		for _, decal in ipairs(visual.decals) do
+			decal:Clone().Parent = visual.mesh
+		end
+	end
+	-- Keep the original visible through the first frame that draws the replacement.
+	RunService.RenderStepped:Wait()
+	RunService.RenderStepped:Wait()
+	for _, name in ipairs(SHORE_MESH_NAMES) do
+		local visual = shoreVisuals[name]
+		visual.original.LocalTransparencyModifier = 1
+		for _, decal in ipairs(visual.decals) do
+			decal.LocalTransparencyModifier = 1
+		end
+	end
+	return true
 end
 
 return Preloader

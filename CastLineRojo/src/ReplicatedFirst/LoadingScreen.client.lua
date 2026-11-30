@@ -650,6 +650,7 @@ while localPlayer.Parent do
 		activeBarTween:Cancel()
 		activeBarTween = nil
 		bar.Size = UDim2.fromScale(1, 1)
+		CriticalResourcePreloader.SwapInShoreVisuals()
 		localPlayer:SetAttribute(LoadingAttributes.LOADING_BASE_READY, true)
 		if not handoffToIntro() then
 			playEntryCamera()

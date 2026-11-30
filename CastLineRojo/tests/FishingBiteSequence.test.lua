@@ -145,6 +145,54 @@ do
 	assert(sequence:CanReturn(holdAt, wide), "Egg showcase must follow its own timeline")
 end
 
+do
+	local desktop = { X = 1600, Y = 900 }
+	local phone = { X = 844, Y = 390 }
+	local upright = {
+		XVector = { X = 1, Y = 0, Z = 0 },
+		YVector = { X = 0, Y = 0, Z = 1 },
+		ZVector = { X = 0, Y = -1, Z = 0 },
+		PointToWorldSpace = function(_, point)
+			return { X = point.X, Y = -point.Z, Z = point.Y }
+		end,
+	}
+	local function fish(x, y, z, mouthZ)
+		return setmetatable({
+			catchScale = 1,
+			mouthOffset = { X = 0, Y = 0, Z = mouthZ },
+			presentationRadius = math.sqrt(x ^ 2 + y ^ 2 + z ^ 2),
+			presentationBounds = {
+				minimum = { X = -x, Y = -y, Z = -z },
+				maximum = { X = x, Y = y, Z = z },
+			},
+		}, Bite)
+	end
+	local compact = fish(2, 2, 2, -2)
+	assert(compact:GetShowcaseRetreat(desktop, 10, upright) == 0, "The existing closeup already fits")
+	compact.catchScale = 3
+	local retreat = compact:GetShowcaseRetreat(desktop, 10, upright)
+	local tangent = math.tan(math.rad(settings.ShowcaseFov / 2))
+	local lowerRoom = settings.FishLift.CameraShowcaseFrame.BelowCenter
+	assert((10 + retreat - 6) * tangent * lowerRoom >= 6, "The same fish at a larger scale must fit above the catch text")
+	assert(compact:GetShowcaseRetreat(desktop, 10, upright) == retreat, "The settled distance should stay fixed")
+
+	local wide = fish(20, 1, 2, -2)
+	assert(wide:GetShowcaseRetreat(desktop, 10, upright) > wide:GetShowcaseRetreat(phone, 10, upright),
+		"A wide fish must respect the viewport's horizontal room")
+
+	local eel = fish(1, 1, 12, -12)
+	local headUp = eel:GetShowcaseRetreat(phone, 10, upright)
+	assert(headUp > 0 and (10 + headUp - 1) * tangent * settings.FishLift.CameraShowcaseFrame.AboveCenter >= 12,
+		"The long fish's head must stay inside the frame")
+	local headDown = fish(1, 1, 12, 12):GetShowcaseRetreat(phone, 10, upright)
+	assert(headUp < headDown, "Tail clearance must not set the distance when the head is at the other end")
+	assert(eel:GetShowcaseRetreat(phone, 60, upright) == 0, "Keep the closeup distance when the entire long fish fits")
+	local finnedEel = fish(4.2, 1, 12, -12)
+	finnedEel.template = { PrimaryPart = { Size = { X = 2, Y = 2, Z = 20 } } }
+	assert(finnedEel:GetShowcaseRetreat(phone, 10, upright) < fish(4.2, 1, 12, -12):GetShowcaseRetreat(phone, 10, upright),
+		"Extended fins should not hide a long, slender body from the framing rule")
+end
+
 -- 高游速不能把可读动作压缩到一两帧；同一输入仍使用同一绝对时钟。
 do
 	local rng = {

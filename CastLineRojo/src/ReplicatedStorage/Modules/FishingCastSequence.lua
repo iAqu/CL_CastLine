@@ -1761,14 +1761,19 @@ function FishingCastSequence:_fishLiftCamera(now, target, viewport)
 	local centerOffset = bite.showcaseCenterOffset
 	local lagged = laggedFrame:PointToWorldSpace(centerOffset * laggedScale)
 	-- 取景以未摆动的落定姿态为准，展示时让鱼在固定画面内摆动。
-	local goalFocus = bite:_liftFrame(plan.timing.duration, target):PointToWorldSpace(centerOffset * scale)
+	local settledFrame = bite:_liftFrame(plan.timing.duration, target)
+	local goalFocus = settledFrame:PointToWorldSpace(centerOffset * scale)
 	local focus = (target + self.showcaseFocus):Lerp(lagged:Lerp(goalFocus, settle), entry)
 	local closeupShowcase = bite:UsesCloseupShowcase()
-	local distance
+	local distance, retreat
 	if closeupShowcase then
 		local near, far = bite:GetShowcaseDistances(viewport)
 		distance = near
-		if timeline.phase == "Caught" and far > near then
+		if not settings.CameraShowcasePullbackEnabled then
+			local viewRotation = CFrame.lookAt(Vector3.zero, self.forward)
+			local bodyInView = viewRotation:ToObjectSpace(settledFrame.Rotation * CFrame.new(-centerOffset * scale))
+			retreat = bite:GetShowcaseRetreat(viewport, near, bodyInView)
+		elseif timeline.phase == "Caught" and far > near then
 			local pullbackAt = timeline.startedAt + timeline.showcaseHold
 			local reveal = smoothstep((now - pullbackAt) / settings.CameraShowcasePullbackTime)
 			distance += (far - near) * reveal
@@ -1796,6 +1801,9 @@ function FishingCastSequence:_fishLiftCamera(now, target, viewport)
 		focus = (target + self.showcaseFocus + rise):Lerp(focus, blend)
 	end
 	local shot = CFrame.lookAt(position, focus)
+	if retreat and retreat > 0 and level > 0 then
+		shot *= CFrame.new(0, 0, retreat * level)
+	end
 	local fov = Config.Bite.ShowcaseFov
 	local incomingFov = self.showcaseFromFov or fov
 	fov = incomingFov + (fov - incomingFov) * smoothstep(elapsed / settings.CameraBlend)
