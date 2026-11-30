@@ -149,7 +149,7 @@ function FishingObserverVisual:_updateFishShadow(round, fishConfig, now, target,
 	return self.shadow:UpdateObserver(now, target)
 end
 
-function FishingObserverVisual:_cast(state, now, target, fishConfig)
+function FishingObserverVisual:_cast(state, now, waterTarget, fishConfig)
 	if not self.castProfile then
 		CastPresentation.Select(self, state.castRating)
 		if self.castProfile.Id == "Godlike" then
@@ -192,10 +192,10 @@ function FishingObserverVisual:_cast(state, now, target, fishConfig)
 			self:_holdBait(state, math.max(0, actionElapsed), heldLength)
 			return
 		end
-		if not self.arc or self.flightTarget ~= target then
+		if not self.arc or self.flightTarget ~= waterTarget then
 			self.releasePosition = self.releasePosition or self.tip.WorldPosition - Vector3.yAxis * heldLength
-			self.arc = ProjectileMath.CreateArc(self.releasePosition, target, duration)
-			self.flightTarget = target
+			self.arc = ProjectileMath.CreateArc(self.releasePosition, waterTarget, duration)
+			self.flightTarget = waterTarget
 		end
 		local spin = flightElapsed * 7
 		local rotation = CFrame.Angles(0, state.initialYaw, 0) * CFrame.Angles(spin * 0.7, spin, spin * 0.3)
@@ -213,8 +213,9 @@ function FishingObserverVisual:_cast(state, now, target, fishConfig)
 	local landedFor = flightElapsed - duration
 	if landedFor <= EFFECT_WINDOW and not self.splashed then
 		self.splashed = true
-		WaterEffects.Play(self, now, "WaterVFX", Config.WaterVFX.Entry, target)
+		WaterEffects.Play(self, now, "WaterVFX", Config.WaterVFX.Entry, waterTarget)
 	end
+	local target = waterTarget
 	local diving = false
 	local diveTime = 0
 	if state.depth and state.depth > 0 then
@@ -233,7 +234,7 @@ function FishingObserverVisual:_cast(state, now, target, fishConfig)
 	local shadowBait, shadowBaitScale = self:_updateFishShadow(state.bite, fishConfig, now, target, spin)
 	if shadowBait then
 		BaitMotion.Apply(self, shadowBait, shadowBaitScale * Config.BaitFlightScale)
-		return
+		return waterTarget
 	end
 	local idleFor = math.max(0, landedFor - Config.GetLandingSettleTime(diveTime))
 	local height = Config.BaitElastic.IdleHeight * math.sin(idleFor * Config.BaitElastic.IdleFrequency)
@@ -242,6 +243,7 @@ function FishingObserverVisual:_cast(state, now, target, fishConfig)
 		CFrame.new(target + Vector3.yAxis * height) * CFrame.Angles(0, spin, 0),
 		Vector3.one * Config.BaitFlightScale
 	)
+	return waterTarget
 end
 
 function FishingObserverVisual:_makeCatch(state, config, template)
@@ -455,15 +457,17 @@ function FishingObserverVisual:Update(state, now, waterY, asset, catchConfig, sh
 		if not self.baitVisual then
 			self.baitVisual = BaitMotion.CloneVisual(self, asset)
 		end
+		local surfaceLineEnd
 		if state.phase == "Preparing" then
 			self:_holdBait(state, math.max(0, now - state.startedAt), 1.5)
 		else
-			self:_cast(state, now, self:_waterTarget(state, waterY), shadowConfig)
+			surfaceLineEnd = self:_cast(state, now, self:_waterTarget(state, waterY), shadowConfig)
 		end
 		if not self.baitVisual.Parent then
 			self.baitVisual.Parent = self.folder
 		end
-		self.endpoint.Position = if self.baitTop then self.baitTop.WorldPosition else self.bait.Position
+		self.endpoint.Position = surfaceLineEnd
+			or (if self.baitTop then self.baitTop.WorldPosition else self.bait.Position)
 		self.line.Enabled = true
 	elseif state.phase == "Catch" then
 		self:_catch(state, now, self:_waterTarget(state, waterY), catchConfig, asset)
