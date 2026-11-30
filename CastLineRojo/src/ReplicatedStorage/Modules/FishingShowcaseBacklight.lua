@@ -60,6 +60,7 @@ local function addRay(parent, index, count, color)
 	-- The rotated texture feathers the sides and the gradient fades along the ray.
 	ray.Rotation = 90
 	ray.BorderSizePixel = 0
+	ray.BackgroundColor3 = color
 	ray.BackgroundTransparency = 1
 	ray.Image = RAY_TEXTURE
 	ray.ImageColor3 = color
@@ -196,8 +197,11 @@ function Backlight:Update(now)
 	local rayScale = 0.66 + 0.34 * opening
 	self.rotor.Size = UDim2.fromScale(rayScale, rayScale)
 	self.rotor.Rotation = (age * self.speed) % 360
+	-- The image can take a frame to bind after its content is cached.
+	local loadingTransparency = 1 - 0.45 * opacity
 	for _, ray in self.rays do
 		ray.ImageTransparency = 1 - opacity
+		ray.BackgroundTransparency = if ray.IsLoaded then 1 else loadingTransparency
 	end
 	local ringScale = ringBodyDiameter * self.ringSizeRatio / diameter
 	for index, ring in self.rings do

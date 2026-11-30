@@ -863,6 +863,7 @@ function FishingService.Client:Cancel(player: Player, token, finished, emptyReel
 				Analytics:Detail(player, state.lesson, "ContinueConfirmed")
 			end
 			ItemGrantUtil.EquipCaughtFish(player, state.character, state.caughtUid)
+			return state.caughtUid
 		end
 	end
 end

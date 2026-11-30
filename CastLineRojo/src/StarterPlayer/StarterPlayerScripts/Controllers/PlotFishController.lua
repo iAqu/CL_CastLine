@@ -9,6 +9,7 @@ local Workspace = game:GetService("Workspace")
 
 local FishInventoryData = require(ReplicatedStorage.Modules.FishInventoryData)
 local FishTitleUtil = require(ReplicatedStorage.Modules.FishTitleUtil)
+local FishingCatchCard = require(ReplicatedStorage.Modules.FishingCatchCard)
 local FishingWaterEffects = require(ReplicatedStorage.Modules.FishingWaterEffects)
 local Knit = require(ReplicatedStorage.Packages.Knit)
 local FishAnimationController = require(ReplicatedStorage.Modules.FishAnimationController)
@@ -20,6 +21,7 @@ local MutationDataUtil = require(ReplicatedStorage.Modules.MutationDataUtil)
 local MutationVisualUtil = require(ReplicatedStorage.Modules.MutationVisualUtil)
 local NotificationClient = require(ReplicatedStorage.Modules.NotificationClient)
 local PlotFullGui = require(ReplicatedStorage.Modules.PlotFullGui)
+local PlotFishIncome = require(ReplicatedStorage.Modules.PlotFishIncome)
 local PlotUpgradeData = require(ReplicatedStorage.Modules.PlotUpgradeData)
 local PlotFishMotion = require(ReplicatedStorage.Modules.PlotFishMotion)
 local PlotWorkspaceUtil = require(ReplicatedStorage.Modules.PlotWorkspaceUtil)
@@ -89,6 +91,16 @@ local function getHeldTool(): Tool?
 	return character and character:FindFirstChildOfClass("Tool")
 end
 
+local function getCarriedFish(uid: string): Tool?
+	local held = getHeldTool()
+	if ItemToolUtil.GetInstanceId(held) == uid then
+		return held
+	end
+	local backpack = LOCAL_PLAYER:FindFirstChildOfClass("Backpack")
+	local tool = backpack and backpack:FindFirstChild("Item_" .. uid)
+	return if tool and tool:IsA("Tool") and ItemToolUtil.GetInstanceId(tool) == uid then tool else nil
+end
+
 local function getHeldFishPivot(tool: Tool): CFrame?
 	local handle = tool:FindFirstChild("Handle")
 	local offset = tool:GetAttribute(ItemToolUtil.VISUAL_PIVOT_OFFSET_ATTRIBUTE)
@@ -114,12 +126,68 @@ function PlotFishController:KnitStart()
 	local preview = createPreview()
 	local requestInFlight = false
 	local closeFullGui
+	local catchCard, catchUid, replicationDeadline
+	local outsideHintedTool
+
+	local function clearCatch()
+		catchUid, replicationDeadline = nil, nil
+		if catchCard then
+			catchCard:Hide()
+		end
+	end
+
+	local function updateCatchCard()
+		if not catchUid then
+			return
+		end
+		local tool = getCarriedFish(catchUid)
+		if not tool then
+			if not replicationDeadline or os.clock() >= replicationDeadline then
+				clearCatch()
+			end
+			return
+		end
+		replicationDeadline = nil
+		local item = FishInventoryData[tool:GetAttribute(ItemToolUtil.ITEM_ID_ATTRIBUTE)]
+		if not item then
+			clearCatch()
+			return
+		end
+		if not GameplayInputGate.IsPlacementActionAllowed() then
+			catchCard:Hide()
+			return
+		end
+		local mutationId = MutationDataUtil.NormalizeMutationId(tool:GetAttribute(ItemToolUtil.MUTATION_ID_ATTRIBUTE))
+		local mutation = MutationDataUtil.GetConfig(mutationId)
+		local name = if mutation then mutation.DisplayName .. " " .. item.DisplayName else item.DisplayName
+		local rate = PlotFishIncome.GetCpsPrice(
+			item,
+			MutationDataUtil.GetEarnCashRate(mutationId),
+			LOCAL_PLAYER:GetAttribute(PlotFishIncome.BEST_CPS_ATTRIBUTE),
+			tool:GetAttribute(ItemToolUtil.WEIGHT_ATTRIBUTE)
+		) * (LOCAL_PLAYER:GetAttribute(PlotFishIncome.MULTIPLIER_ATTRIBUTE) or 1)
+		catchCard:Show(name, rate, requestInFlight)
+	end
 
 	LOCAL_PLAYER.CharacterRemoving:Connect(function()
+		clearCatch()
+		outsideHintedTool = nil
 		table.clear(placements)
 		if closeFullGui then
 			closeFullGui()
 			closeFullGui = nil
+		end
+	end)
+	GameplayInputGate.ContextChanged:Connect(function(context)
+		if context == "Fishing" and GameplayInputGate.IsActive("Fishing") then
+			clearCatch()
+		else
+			task.defer(updateCatchCard)
+		end
+	end)
+	UserInputService:GetPropertyChangedSignal("PreferredInput"):Connect(function()
+		if catchCard then
+			catchCard:UpdateFocus()
 		end
 	end)
 
@@ -128,6 +196,7 @@ function PlotFishController:KnitStart()
 			return
 		end
 		requestInFlight = true
+		updateCatchCard()
 		callback()
 			:andThen(function(response)
 				if response and response.ok then
@@ -146,6 +215,7 @@ function PlotFishController:KnitStart()
 				if onFinished then
 					onFinished()
 				end
+				updateCatchCard()
 			end)
 	end
 
@@ -163,9 +233,12 @@ function PlotFishController:KnitStart()
 		local plot = getLocalPlot()
 		local boundary = plot and PlotFishMotion.GetBoundary(plot)
 		local root = getRoot()
-		local entry = boundary and root and PlotFishMotion.GetEntry(boundary, root, plot)
-		if not plot or not boundary or not entry then
+		if not boundary or not root then
 			return nil
+		end
+		local entry = PlotFishMotion.GetEntry(boundary, root)
+		if not entry then
+			return nil, nil, nil, nil, true
 		end
 		local folder = plot:FindFirstChild(PlotFishMotion.FOLDER_NAME)
 		local occupied = {}
@@ -193,6 +266,7 @@ function PlotFishController:KnitStart()
 		end
 		local held = getHeldTool()
 		local tool = if held and ItemToolUtil.GetInstanceId(held) == uid then held else nil
+		local character = LOCAL_PLAYER.Character
 		local placement = {
 			plot = getLocalPlot(),
 			expires = Workspace:GetServerTimeNow() + 4,
@@ -208,7 +282,9 @@ function PlotFishController:KnitStart()
 			if onSuccess then
 				onSuccess(response)
 			end
-		end, onRejected, function()
+		end, function(response)
+			return character ~= LOCAL_PLAYER.Character or (onRejected and onRejected(response))
+		end, function()
 			if placements[uid] == placement and not placement.position then
 				placements[uid] = nil
 			end
@@ -216,43 +292,89 @@ function PlotFishController:KnitStart()
 	end
 
 	local function showFull(uid, full)
-		if getPlacement(getHeldTool()) ~= uid then
+		if not getCarriedFish(uid) or not GameplayInputGate.IsPlacementActionAllowed() then
 			return false
 		end
-		closeFullGui = PlotFullGui.Open(full, function()
-			requestPlacement(uid, function()
-				return service:RequestSwap(uid, full.swap.uid, full.swap.rate)
-			end, "Could not swap fish.", function()
-				NotificationClient.GreenNotify("Fish swapped!")
-			end)
-		end, function()
+		local plot = getLocalPlot()
+		local boundary = plot and PlotFishMotion.GetBoundary(plot)
+		local root = getRoot()
+		local canExpand = boundary and root and PlotFishMotion.GetEntry(boundary, root, plot)
+		local function expand()
 			request(function()
 				return upgradeService:RequestUpgrade(full.level, true)
 			end, "Could not upgrade your plot.", function(response)
 				NotificationClient.GreenNotify("Plot upgraded! " .. response.capacity .. " fish slots")
 			end)
+		end
+		closeFullGui = PlotFullGui.Open(full, function()
+			requestPlacement(uid, function()
+				return service:RequestSwap(uid, full.swap.uid, full.swap.rate)
+			end, "Could not swap fish.", function()
+				if catchUid == uid then
+					clearCatch()
+				end
+				NotificationClient.GreenNotify("Fish swapped!")
+			end)
+		end, if canExpand then expand else nil, function()
+			local myFish = Knit.GetController("MyFishGuiController")
+			if myFish.Open then
+				myFish.Open()
+			end
 		end)
 		return closeFullGui ~= nil
 	end
 
-	local function tryPlace(): boolean
-		local uid = getPlacement(getHeldTool())
-		if not uid then
-			return false
-		end
+	local function place(uid, fromUI)
 		requestPlacement(
 			uid,
 			function()
-				return service:RequestPlace(uid)
+				return if fromUI then service:RequestPlaceFromUI(uid) else service:RequestPlace(uid)
 			end,
 			"Could not place this fish.",
 			function()
+				if catchUid == uid then
+					clearCatch()
+				end
 				NotificationClient.GreenNotify("Fish placed!")
 			end,
 			function(response)
 				return response and response.full and showFull(uid, response.full)
 			end
 		)
+	end
+
+	function self.ShowCatch(uid: string)
+		if not catchCard then
+			local playerGui = LOCAL_PLAYER:FindFirstChildOfClass("PlayerGui")
+			local template = playerGui and playerGui:FindFirstChild("ConfirmGui")
+			if not template then
+				return
+			end
+			catchCard = FishingCatchCard.new(template, function()
+				if catchUid and not requestInFlight and GameplayInputGate.IsPlacementActionAllowed() then
+					place(catchUid, true)
+				end
+			end, function()
+				if not requestInFlight then
+					clearCatch()
+				end
+			end)
+		end
+		catchUid, replicationDeadline = uid, os.clock() + 2
+		updateCatchCard()
+	end
+
+	local function tryPlace(): boolean
+		local held = getHeldTool()
+		local uid, _, _, _, outside = getPlacement(held)
+		if not uid then
+			if outside and not requestInFlight and outsideHintedTool ~= held then
+				outsideHintedTool = held
+				NotificationClient.WhiteNotify("Return to your plot to place fish by hand.")
+			end
+			return outside == true
+		end
+		place(uid, false)
 		return true
 	end
 
@@ -428,6 +550,7 @@ function PlotFishController:KnitStart()
 	task.spawn(function()
 		while LOCAL_PLAYER.Parent do
 			reconcileDisplays(Workspace:GetServerTimeNow())
+			updateCatchCard()
 			task.wait(DISPLAY_RECHECK_SECONDS)
 		end
 	end)
@@ -435,6 +558,9 @@ function PlotFishController:KnitStart()
 	RunService.RenderStepped:Connect(function()
 		local now = Workspace:GetServerTimeNow()
 		local held = getHeldTool()
+		if held ~= outsideHintedTool then
+			outsideHintedTool = nil
+		end
 		for uid, placement in placements do
 			if now >= placement.expires then
 				placements[uid] = nil

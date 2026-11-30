@@ -46,8 +46,13 @@ local function instance(class)
 	return setmetatable(object, {
 		__newindex = function(self, key, value)
 			if key == "Parent" then
+				if parent then
+					parent._children[self.Name] = nil
+				end
 				parent = value
-				value._children[self.Name] = self
+				if parent then
+					parent._children[self.Name] = self
+				end
 			else
 				rawset(self, key, value)
 			end
@@ -206,8 +211,8 @@ local services = {
 				GetBoundary = function()
 					return boundary
 				end,
-				GetEntry = function(_, characterRoot)
-					return if math.abs(characterRoot.Position.X) <= 22.5 then position(5) else nil
+				GetEntry = function(_, characterRoot, homeLotPlot)
+					return if math.abs(characterRoot.Position.X) <= (if homeLotPlot then 30 else 22.5) then position(5) else nil
 				end,
 				GetGeometry = function(item)
 					return if item.ModelUnavailable then nil else {}
@@ -316,6 +321,7 @@ assert(data.PendingPlotOfflineCash == 17 + 80 * 8 * 3600 * 0.5)
 local pending = data.PendingPlotOfflineCash
 assert(income.PrepareOffline(data, data.LastOnlineTime).away == 0 and data.PendingPlotOfflineCash == pending)
 local client = plotService.Client
+client.Server = plotService
 payoutAvailable = false
 assert(not client:ClaimOfflineReward(player).ok and data.PendingPlotOfflineCash == pending)
 payoutAvailable = true
@@ -516,13 +522,13 @@ local function confirmSwap(target, rate)
 end
 assert(not confirmSwap("other-large", offer.rate).ok and not confirmSwap(offer.uid, offer.rate + 1).ok)
 root.Position = position(300)
-assert(not confirmSwap(offer.uid, offer.rate).ok, "Confirm from inside the owned plot")
-root.Position = position(0)
+assert(not client:RequestPlace(player, "full-plot-incoming").ok, "World placement is blocked outside the fence")
 failOnCreate = createCount + 1
 assert(not confirmSwap(offer.uid, offer.rate).ok and oldDisplay.Parent == swapFolder and incoming.Parent == player.Character)
 failOnCreate = nil
+incoming.Parent = backpack
 local swapped = confirmSwap(offer.uid, offer.rate)
-assert(swapped.ok and swapped.position.X == 5 and not incoming.Parent)
+assert(swapped.ok and swapped.position == nil and not incoming.Parent, "UI swap from the backpack uses the default entry")
 assert(not oldDisplay.Parent and backpack:FindFirstChild(offer.uid))
 assert(placements.GetItemUid(data.PlotPlacements, offer.slot) == "full-plot-incoming")
 assert(income.GetRate(data) - beforeSwapRate == offer.rate and #swapFolder:GetChildren() == beforeSwap.capacity)
@@ -530,6 +536,7 @@ assert(not confirmSwap(offer.uid, offer.rate).ok, "Retrying a successful swap ca
 
 local remaining = client:GetEquippedFish(player).fish
 local weakest = remaining[#remaining]
+root.Position = position(0)
 for _, fish in {
 	{ uid = "full-plot-even", itemId = weakest.itemId, mutationId = weakest.mutationId },
 	{ uid = "full-plot-weaker", itemId = "Small", mutationId = "Normal" },
@@ -542,7 +549,26 @@ for _, fish in {
 	held:Destroy()
 end
 
+root.Position = position(300)
+local firstCatch = hold("catch-one", backpack)
+local secondCatch = hold("catch-two", backpack)
+local full = client:RequestPlaceFromUI(player, "catch-two")
+assert(full.full and not full.full.swap and secondCatch.Parent == backpack)
+assert(client:RequestUnequip(player, weakest.uid).ok, "Make room using My Fish from outside")
+local beforePlacement = client:GetEquippedFish(player)
+local fromUI = client:RequestPlaceFromUI(player, "catch-two")
+assert(fromUI.ok and fromUI.position == nil and not secondCatch.Parent and firstCatch.Parent == backpack,
+	"Place the specified catch even when an identical fish is available")
+local afterPlacement = client:GetEquippedFish(player)
+assert(afterPlacement.revision == beforePlacement.revision + 1)
+local afterPlacementCash = data.Wins
+assert(not client:RequestPlaceFromUI(player, "catch-two").ok, "Reject repeated placement of the same catch")
+firstCatch:Destroy()
+assert(not client:RequestPlaceFromUI(player, "catch-one").ok, "An inventory record alone is insufficient")
+assert(client:GetEquippedFish(player).revision == afterPlacement.revision and data.Wins == afterPlacementCash)
+
 -- A saved full plot can contain only one fish in the current catalog.
+root.Position = position(0)
 swapFolder:Destroy()
 data.Items, data.PlotPlacements = {}, {}
 local retired = { ItemId = "Fish_109", Weight = 50 }

@@ -246,7 +246,7 @@ function Controller:KnitStart()
 			if fishUid(held) then
 				report("FishHeld")
 				if boundary and not worldBlocked then
-					if PlotFishMotion.GetEntry(boundary, root, plot) then
+					if PlotFishMotion.GetEntry(boundary, root) then
 						local input = UserInputService.PreferredInput
 						message = if input == Enum.PreferredInput.Gamepad then "PRESS R2 TO PLACE"
 							elseif input == Enum.PreferredInput.Touch then "TAP TO PLACE"

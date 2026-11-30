@@ -30,12 +30,11 @@ local function reject(message: string)
 	return { ok = false, message = message }
 end
 
-local function getHeldItemTool(player: Player, instanceId: string): Tool?
-	local character = player.Character
-	if not character then
+local function getItemTool(container: Instance?, instanceId: string): Tool?
+	if not container then
 		return nil
 	end
-	for _, child in ipairs(character:GetChildren()) do
+	for _, child in ipairs(container:GetChildren()) do
 		if child:IsA("Tool") and ItemToolUtil.GetInstanceId(child) == instanceId then
 			return child
 		end
@@ -224,20 +223,21 @@ function PlotFishService:_restore(player: Player)
 	end
 end
 
-local function getPlacementContext(player: Player, uid: unknown)
+local function getPlacementContext(player: Player, uid: unknown, fromUI: boolean)
 	if typeof(uid) ~= "string" or uid == "" then
 		return nil, "Invalid fish."
 	end
 	local plot = getOwnedPlot(player)
 	local boundary = plot and PlotFishMotion.GetBoundary(plot)
 	local root = getRoot(player)
-	local entry = boundary and root and PlotFishMotion.GetEntry(boundary, root, plot)
-	if not plot or not boundary or not entry then
-		return nil, "Stand inside your own plot to place a fish."
+	local entry = boundary and root and PlotFishMotion.GetEntry(boundary, root)
+	if not plot or not boundary or not root or (not fromUI and not entry) then
+		return nil, if fromUI then "Your fish pond is unavailable." else "Stand inside your own plot to place a fish."
 	end
-	local heldTool = getHeldItemTool(player, uid)
-	if not heldTool then
-		return nil, "Hold a fish to place it."
+	local heldTool = getItemTool(player.Character, uid)
+	local tool = heldTool or (fromUI and getItemTool(player:FindFirstChildOfClass("Backpack"), uid))
+	if not tool then
+		return nil, if fromUI then "This fish is no longer available." else "Hold a fish to place it."
 	end
 	local profile = PlayerDataService:GetProfile(player)
 	if not profile then
@@ -255,8 +255,8 @@ local function getPlacementContext(player: Player, uid: unknown)
 		data = data,
 		plot = plot,
 		boundary = boundary,
-		entry = entry,
-		heldTool = heldTool,
+		entry = if heldTool then entry else nil,
+		tool = tool,
 		item = item,
 		record = record,
 	}
@@ -305,8 +305,8 @@ local function getSwapOffer(context, capacity)
 	return weakest
 end
 
-function PlotFishService:RequestPlace(player: Player, uid: unknown)
-	local context, message = getPlacementContext(player, uid)
+local function placeFish(player: Player, uid: unknown, fromUI: boolean)
+	local context, message = getPlacementContext(player, uid, fromUI)
 	if not context then
 		return reject(message)
 	end
@@ -318,6 +318,7 @@ function PlotFishService:RequestPlace(player: Player, uid: unknown)
 		response.full = {
 			capacity = capacity,
 			level = PlotUpgradeData.NormalizeLevel(data.PlotUpgradeLevel),
+			incoming = { itemId = context.item.ItemID, mutationId = context.record.MutationId },
 			swap = getSwapOffer(context, capacity),
 		}
 		return response
@@ -327,17 +328,25 @@ function PlotFishService:RequestPlace(player: Player, uid: unknown)
 	if not state then
 		return reject("Cash data is unavailable.")
 	end
-	local position = PlotFishMotion.GetSurfacePoint(context.boundary, context.entry)
+	local position = context.entry and PlotFishMotion.GetSurfacePoint(context.boundary, context.entry)
 	local previousRate = state.rate
 	PlotPlacementUtil.SetItemUid(data.PlotPlacements, emptySlot, uid)
 	if Onboarding.Advance(player, data, "PlaceFish", "Train") then
 		Analytics:Step(player, "FishPlaced")
 	end
-	createFish(uid, context.item, context.record, emptySlot, context.boundary, context.entry, now).Parent =
-		getFishFolder(context.plot, player)
-	context.heldTool:Destroy()
+	local entry = context.entry or defaultEntry(emptySlot)
+	createFish(uid, context.item, context.record, emptySlot, context.boundary, entry, now).Parent = getFishFolder(context.plot, player)
+	context.tool:Destroy()
 	rosterChanged(player, data, state)
 	return { ok = true, position = position, rate = state.rate - previousRate }
+end
+
+function PlotFishService:RequestPlace(player: Player, uid: unknown)
+	return placeFish(player, uid, false)
+end
+
+function PlotFishService:RequestPlaceFromUI(player: Player, uid: unknown)
+	return placeFish(player, uid, true)
 end
 
 local function getCarriedTools(character: Model, backpack: Backpack)
@@ -460,7 +469,7 @@ function PlotFishService:RequestSwap(player: Player, uid: unknown, expectedUid: 
 	if typeof(expectedUid) ~= "string" or expectedUid == "" or typeof(expectedRate) ~= "number" then
 		return reject("Invalid fish replacement.")
 	end
-	local placement, message = getPlacementContext(player, uid)
+	local placement, message = getPlacementContext(player, uid, true)
 	if not placement then
 		return reject(message)
 	end
@@ -474,17 +483,16 @@ function PlotFishService:RequestSwap(player: Player, uid: unknown, expectedUid: 
 		return reject("Your fish lineup changed. Place your fish again to see the new offer.")
 	end
 	local context = getMenuContext(player)
-	if not context or context.tools[uid] ~= placement.heldTool then
+	if not context or context.tools[uid] ~= placement.tool then
 		return reject("Your fish pond or backpack is unavailable.")
 	end
 	local desired = {}
 	for slot = 1, capacity do
 		desired[slot] = if slot == offer.slot then uid else PlotPlacementUtil.GetItemUid(data.PlotPlacements, slot)
 	end
-	local position = PlotFishMotion.GetSurfacePoint(context.boundary, placement.entry)
 	local response = commitMenuRoster(player, context, desired, placement.entry)
-	if response.ok then
-		response.position = position
+	if response.ok and placement.entry then
+		response.position = PlotFishMotion.GetSurfacePoint(context.boundary, placement.entry)
 	end
 	return response
 end
@@ -598,6 +606,10 @@ end
 
 function PlotFishService.Client:RequestPlace(player: Player, uid: string)
 	return self.Server:RequestPlace(player, uid)
+end
+
+function PlotFishService.Client:RequestPlaceFromUI(player: Player, uid: string)
+	return self.Server:RequestPlaceFromUI(player, uid)
 end
 
 function PlotFishService.Client:RequestSwap(player: Player, uid: string, expectedUid: string, expectedRate: number)

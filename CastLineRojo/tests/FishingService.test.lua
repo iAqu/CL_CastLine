@@ -130,7 +130,9 @@ local confirmed = h.client:GetHookResult(h.player, h.token, h.round.round)
 assert(confirmed.status == "Succeeded" and confirmed.result.weight == caught.weight and h.grants == 1)
 assert(h.client:GetHookResult(h.player, h.token, firstRound.round).status == "Unknown")
 h.onGrant = nil
-h.cancel()
+local finishedUid = h.client:Cancel(h.player, h.token, true)
+assert(finishedUid == h.lastOptions.InstanceId and h.client:Cancel(h.player, h.token, true) == nil,
+	"Only a completed fish return reports its committed instance ID")
 h.profile.Data.EquippedRodId = "Rod_103"
 h.begin("NONE")
 h.profile.Data.EquippedRodId = "Rod_101"

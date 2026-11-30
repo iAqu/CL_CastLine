@@ -45,6 +45,7 @@ local ACTIVE_DISPLACEMENT_LIMIT = 20
 local FishingController = Knit.CreateController({ Name = "FishingController" })
 local session = nil
 local pendingEntry = nil
+local returnRevision = 0
 local mustLeaveArea = false
 local warned = {}
 
@@ -242,13 +243,25 @@ local function finish(returnToSpawn: boolean, completedReturn: boolean?)
 	ContextActionService:UnbindAction(MOVEMENT_BINDING)
 	ContextActionService:UnbindAction(CONFIRM_BINDING)
 	restore(state, returnToSpawn)
-	cancelServerSession(state, completedReturn and state.caughtOnReturn)
+	returnRevision += 1
+	local revision = returnRevision
+	local closing = cancelServerSession(state, completedReturn and state.caughtOnReturn)
 	if state.coverGui then
 		state.coverGui:Destroy()
 	end
 	GameplayInputGate.SetActive("Fishing", FishingController, false)
 	if state.lesson then
 		localPlayer:SetAttribute(FishingOnboarding.LessonActiveAttribute, false)
+	end
+	if closing and completedReturn and state.caughtOnReturn and not state.lesson then
+		closing:andThen(function(uid)
+			if typeof(uid) == "string" and returnRevision == revision and not session and not pendingEntry
+				and localPlayer.Character == state.character
+				and localPlayer:GetAttribute(FishingOnboarding.StageAttribute) == "Complete"
+			then
+				Knit.GetController("PlotFishController").ShowCatch(uid)
+			end
+		end)
 	end
 end
 

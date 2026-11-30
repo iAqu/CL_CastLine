@@ -25,7 +25,14 @@ local function formatRate(rate: number): string
 	return "+$" .. value .. "/s"
 end
 
-function PlotFullGui.Open(full, onSwap, onUpgrade)
+local function fishName(entry)
+	local item = FishInventoryData[entry.itemId]
+	local mutation = MutationDataUtil.GetConfig(entry.mutationId)
+	local name = item and item.DisplayName or entry.itemId
+	return escapeRichText(if mutation then mutation.DisplayName .. " " .. name else name)
+end
+
+function PlotFullGui.Open(full, onSwap, onUpgrade, onManage)
 	local playerGui = Players.LocalPlayer:FindFirstChildOfClass("PlayerGui")
 	local template = playerGui and playerGui:FindFirstChild("ConfirmGui")
 	if not template then
@@ -56,7 +63,7 @@ function PlotFullGui.Open(full, onSwap, onUpgrade)
 
 	local text = frame.ConfirmTextLabel
 	local swap = full.swap
-	local nextUpgrade = PlotUpgradeData.GetNext(full.level)
+	local nextUpgrade = onUpgrade and PlotUpgradeData.GetNext(full.level)
 	text.Position = UDim2.fromScale(0.5, 0.43)
 	text.Size = UDim2.fromScale(text.Size.X.Scale, 0.46)
 	text.RichText = true
@@ -72,16 +79,10 @@ function PlotFullGui.Open(full, onSwap, onUpgrade)
 	end
 	local lines = { capacityText }
 	if swap then
-		local outgoing = FishInventoryData[swap.itemId]
-		local mutation = MutationDataUtil.GetConfig(swap.mutationId)
-		local outgoingName = outgoing and outgoing.DisplayName or swap.itemId
-		if mutation then
-			outgoingName = mutation.DisplayName .. " " .. outgoingName
-		end
-		local fish = escapeRichText(outgoingName)
 		local gain = escapeRichText(formatRate(swap.rate))
-		table.insert(lines, `Swap out {fish} · <font color="#75FF26">{gain}</font>`)
-	elseif not nextUpgrade then
+		table.insert(lines, `{fishName(swap)} → {fishName(full.incoming)}`)
+		table.insert(lines, `<font color="#75FF26">{gain}</font>`)
+	else
 		table.insert(lines, "Unequip a fish in My Fish.")
 	end
 	text.Text = table.concat(lines, "<br />")
@@ -114,6 +115,10 @@ function PlotFullGui.Open(full, onSwap, onUpgrade)
 	local actions = {}
 	if swap then
 		table.insert(actions, { button = swapButton, callback = onSwap })
+	elseif onManage then
+		swapButton.Visible = true
+		swapButton.TextLabel.Text = "My Fish"
+		table.insert(actions, { button = swapButton, callback = onManage, closeFirst = true })
 	end
 	if upgradeButton then
 		table.insert(actions, { button = upgradeButton, callback = onUpgrade })
@@ -141,6 +146,11 @@ function PlotFullGui.Open(full, onSwap, onUpgrade)
 			end
 			if action.callback then
 				actionChosen = true
+				if action.closeFirst then
+					close()
+					task.defer(action.callback)
+					return
+				end
 				action.callback()
 				task.delay(0.14, close)
 			else

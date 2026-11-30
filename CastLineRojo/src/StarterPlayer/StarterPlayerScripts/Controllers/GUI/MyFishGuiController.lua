@@ -258,7 +258,7 @@ function MyFishGuiController:KnitStart()
 			return service:RequestEquipBest()
 		end)
 	end)
-	openButton.Activated:Connect(function()
+	function self.Open()
 		if opening or isOpen or not GuiHelper.CanOpenGui() then
 			return
 		end
@@ -284,6 +284,9 @@ function MyFishGuiController:KnitStart()
 				render()
 			end
 		end)
+	end
+	openButton.Activated:Connect(function()
+		self.Open()
 	end)
 end
 
