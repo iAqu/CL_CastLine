@@ -12,6 +12,13 @@ local numberEnv = setmetatable({
 	require = function(value) return value end,
 }, { __index = getfenv() })
 local NumberUtil = assert(load(read("src/ReplicatedStorage/Modules/NumberUtil.lua"), "NumberUtil", "t", numberEnv))()
+local FishingDepth = require("../src/ReplicatedStorage/Modules/FishingDepth")
+local function udim(scale, offset)
+	return { Scale = scale, Offset = offset or 0 }
+end
+local function udim2(x, xo, y, yo)
+	return { X = udim(x, xo), Y = udim(y, yo) }
+end
 local function signal()
 	local listeners = {}
 	return {
@@ -34,7 +41,8 @@ local function instance(class, name, parent)
 	local o = { ClassName = class, Name = name, children = {}, Activated = signal(), changed = signal() }
 	local inputEvents = { "MouseEnter", "MouseLeave", "MouseButton1Down", "MouseButton1Up", "SelectionGained", "SelectionLost", "Destroying" }
 	for _, event in ipairs(inputEvents) do o[event] = signal() end
-	o.Size = { X = { Scale = 1, Offset = 0 }, Y = { Scale = 1, Offset = 0 } }
+	o.Size = udim2(1, 0, 1, 0)
+	o.Position = udim2(0, 0, 0, 0)
 	o.AbsoluteSize = { X = 100, Y = 100 }
 	function o:IsA(kind)
 		return kind == self.ClassName or (kind == "GuiButton" and (class == "TextButton" or class == "ImageButton"))
@@ -43,6 +51,7 @@ local function instance(class, name, parent)
 		for _, child in ipairs(self.children) do if child.Name == childName then return child end end
 	end
 	function o:WaitForChild(childName) return assert(self:FindFirstChild(childName), childName) end
+	function o:GetAttribute() return nil end
 	function o:GetChildren() return table.clone(self.children) end
 	function o:GetDescendants()
 		local descendants = {}
@@ -68,8 +77,11 @@ local function instance(class, name, parent)
 		__index = function(self, key)
 			local parent = rawget(self, "_parent")
 			if key == "Parent" then return parent end
-			if key == "AbsolutePosition" and parent and parent.ClassName == "ScrollingFrame" then
-				return { X = 0, Y = parent.AbsolutePosition.Y + (self.LayoutOrder - 1) * 120 - parent.CanvasPosition.Y }
+			if key == "AbsolutePosition" and string.sub(self.Name, 1, 10) == "IndexItem_" then
+				local area = parent.Parent
+				local scroll = area.Parent
+				local top = ((area.LayoutOrder - 1) * 2 + self.LayoutOrder - 1) * 120
+				return { X = 0, Y = scroll.AbsolutePosition.Y + top - scroll.CanvasPosition.Y }
 			end
 			return self:FindFirstChild(key)
 		end,
@@ -83,13 +95,13 @@ local function instance(class, name, parent)
 	if parent then o.Parent = parent end
 	return o
 end
-local function harness()
+local function harness(fishData, zonesData)
 	local playerGui = instance("PlayerGui", "PlayerGui")
 	local player = instance("Player", "Player")
 	playerGui.Parent = player
-	local old = instance("ScreenGui", "IndexGui", playerGui)
+	local old = instance("ScreenGui", "IndexGui_New", playerGui)
 	old.Enabled = true
-	local gui = instance("ScreenGui", "IndexGui_New", playerGui)
+	local gui = instance("ScreenGui", "IndexGui", playerGui)
 	local root = instance("Frame", "Frame", gui)
 	local main = instance("Frame", "MainFrame", root)
 	instance("ImageButton", "CloseButton", root)
@@ -98,7 +110,28 @@ local function harness()
 	items.AbsoluteWindowSize = { X = 250, Y = 200 }
 	items.AbsoluteCanvasSize = { X = 250, Y = 480 }
 	items.CanvasPosition = { X = 7, Y = 0 }
-	local template = instance("Frame", "PetTemplate", items)
+	local area = instance("Frame", "AreaTemplate", items)
+	area.Size = udim2(0.95, 0, 0.823, 0)
+	local tile = instance("Frame", "imageFrame", area)
+	tile.Size = udim2(0.22, 0, 0.888, 0)
+	tile.Position = udim2(0, 0, 0.06, 0)
+	instance("TextLabel", "TextLabel", tile)
+	instance("ImageLabel", "ImageLabel", tile).Image = "placeholder"
+	local areaProgress = instance("Frame", "ProgressFrame", area)
+	areaProgress.Size = udim2(0.75, 0, 0.132, 0)
+	areaProgress.Position = udim2(0.619, 0, 0.88, 0)
+	instance("TextLabel", "ProgressBar", areaProgress).Size = udim2(1, 0, 0.95, 0)
+	instance("TextLabel", "ProgressLabel", areaProgress)
+	local grid = instance("Frame", "PetsFrame", area)
+	grid.Size = udim2(0.77, 0, 0.84, 0)
+	local layout = instance("UIGridLayout", "UIGridLayout", grid)
+	layout.FillDirectionMaxCells = 4
+	layout.CellSize = udim2(0.239, 0, 0.448, 0)
+	layout.CellPadding = udim2(0.0145, 0, 0.048, 0)
+	local padding = instance("UIPadding", "UIPadding", grid)
+	padding.PaddingTop = udim(0.06)
+	padding.PaddingBottom = udim(0)
+	local template = instance("Frame", "PetTemplate", grid)
 	local button = instance("TextButton", "PetButton", template)
 	instance("Frame", "BackgroundFrame", button)
 	local stroke = instance("UIStroke", "UIStroke", button.BackgroundFrame)
@@ -132,11 +165,15 @@ local function harness()
 	local home = {}
 	function home:ShowIndexNotif(value) self.dot = value end
 	local knit = { CreateController = function(c) return c end, GetService = function() return service end, GetController = function() return home end }
-	local fish = {
-		A = { LayoutOrder = 1, DisplayName = "Alpha", Icon = "icon-A", Rarity = "Common", DefaultPrice = 50 },
-		B = { LayoutOrder = 1, DisplayName = "Beta", Icon = "icon-B", Rarity = "Rare", DefaultPrice = 101 },
-		C = { LayoutOrder = 2, DisplayName = "Charlie", Icon = "icon-C", Rarity = "Mythical", DefaultPrice = 100 },
-		D = { LayoutOrder = 3, DisplayName = "Delta", Rarity = "Common", DefaultPrice = 100 },
+	local fish = fishData or {
+		A = { Zone = "Zone_1", LayoutOrder = 1, DisplayName = "Alpha", Icon = "icon-A", Rarity = "Common", DefaultPrice = 50 },
+		B = { Zone = "Zone_1", LayoutOrder = 1, DisplayName = "Beta", Icon = "icon-B", Rarity = "Rare", DefaultPrice = 101 },
+		C = { Zone = "Zone_2", LayoutOrder = 2, DisplayName = "Charlie", Icon = "icon-C", Rarity = "Mythical", DefaultPrice = 100 },
+		D = { Zone = "Zone_2", LayoutOrder = 3, DisplayName = "Delta", Rarity = "Common", DefaultPrice = 100 },
+	}
+	local zones = zonesData or {
+		Zone_2 = { ZoneId = "Zone_2", DisplayName = "Deep", MinDepth = 100, Icon = "zone-2" },
+		Zone_1 = { ZoneId = "Zone_1", DisplayName = "Shallow", MinDepth = 0, Icon = "zone-1" },
 	}
 	local animation = {
 		Setup = function(g) g.Enabled = false end,
@@ -146,12 +183,15 @@ local function harness()
 	local rarity = { Normalize = function(r) return if r == "Mythical" then "Mythic" else r end,
 		Get = function(r) return { Color = "color-" .. r } end }
 	local services = { Players = { LocalPlayer = player }, ReplicatedStorage = { Packages = { Knit = knit }, Modules = {
-		FishInventoryData = fish, GuiAnimation = animation, RarityConfig = rarity, NumberUtil = NumberUtil,
+		FishInventoryData = fish, FishingDepth = FishingDepth, GuiAnimation = animation, RarityConfig = rarity, NumberUtil = NumberUtil,
 		RarityPresentation = { GetColor = function(r) return "color-" .. r end },
 		GuiUtil = { SetRarityGradient = function(background, value) background.Rarity = value end },
 		SoundHelper = { PlaySound = function() end }, Constants = { SoundRes = { GUI_BUTTON_CLICK = "click" } },
 		NotificationClient = { GreenNotify = function(t) table.insert(greens, t) end, RedNotify = function(t) table.insert(reds, t) end },
 	} } }
+	services.ReplicatedFirst = instance("ReplicatedFirst", "ReplicatedFirst")
+	instance("Folder", "Data", services.ReplicatedFirst).ZonesData = zones
+	function services.ReplicatedFirst.Data:WaitForChild(name) return assert(self[name], name) end
 	services.CollectionService = { GetTagged = function() return {} end, GetInstanceAddedSignal = signal }
 	services.TweenService = { Create = function(_, target, _, goals)
 		return { Play = function() for key, value in pairs(goals) do target[key] = value end end }
@@ -176,7 +216,8 @@ local function harness()
 				table.insert(delayedJobs, callback)
 			end,
 		},
-		UDim2 = { new = function(x, xo, y, yo) return { X = { Scale = x, Offset = xo }, Y = { Scale = y, Offset = yo } } end },
+		UDim = { new = udim },
+		UDim2 = { new = udim2 },
 		warn = function(...) table.insert(warnings, {...}) end,
 		TweenInfo = { new = function() return {} end },
 	}, { __index = getfenv() })
@@ -185,6 +226,12 @@ local function harness()
 	))()
 	local controller = assert(load(read("src/StarterPlayer/StarterPlayerScripts/Controllers/GUI/IndexGuiController.lua"), "IndexGuiController", "t", env))()
 	controller:KnitStart()
+	local function card(id)
+		for _, node in ipairs(items:GetDescendants()) do
+			if node.Name == "IndexItem_" .. id then return node end
+		end
+		error("Missing fish card " .. id)
+	end
 	return {
 		gui = gui, old = old, items = items, detail = detail, claim = claim, bg = bg, progress = progress, bar = bar,
 		service = service, state = state, requests = requests, home = home, warnings = warnings,
@@ -193,12 +240,13 @@ local function harness()
 		close = function() gui.Enabled = false; gui.changed:Fire() end,
 		nextFrame = function() runJobs(nextFrameJobs) end,
 		afterAnimation = function() runJobs(delayedJobs) end,
-		select = function(id) items:WaitForChild("IndexItem_" .. id).PetButton.Activated:Fire() end,
+		card = card,
+		select = function(id) card(id).PetButton.Activated:Fire() end,
 	}
 end
 local function assertSelection(h, expectedId)
 	local selected = 0
-	for _, entry in ipairs(h.items:GetChildren()) do
+	for _, entry in ipairs(h.items:GetDescendants()) do
 		if string.sub(entry.Name, 1, 10) == "IndexItem_" then
 			local stroke = entry.PetButton.BackgroundFrame.UIStroke
 			assert(stroke.StrokeSizingMode == "ScaledSize", "Selection must retain scaled stroke sizing")
@@ -217,8 +265,8 @@ assert(not h.old.Enabled and not h.gui.Enabled and not h.detail.Visible)
 h.state:resolve({ DiscoveryLog = { A = true, B = true }, RewardClaimLog = { A = true }, CollectionProgress = { CollectedCount = 2, TotalCount = 4 } })
 h.open()
 assertSelection(h, "B")
-local animatedButton = h.items.IndexItem_B.PetButton
-local gridSize, buttonSize = h.items.IndexItem_B.Size, animatedButton.Size
+local animatedButton = h.card("B").PetButton
+local gridSize, buttonSize = h.card("B").Size, animatedButton.Size
 animatedButton.MouseEnter:Fire()
 assert(animatedButton.UIScale.Scale == 1.1, "Dynamic fish cards must enlarge on hover")
 animatedButton.MouseButton1Down:Fire()
@@ -232,18 +280,18 @@ assert(animatedButton.UIScale.Scale == 1.1, "Gamepad focus must enlarge the card
 assertSelection(h, "B")
 animatedButton.SelectionLost:Fire()
 assert(animatedButton.UIScale.Scale == 1)
-assert(gridSize == h.items.IndexItem_B.Size and buttonSize == animatedButton.Size, "Scaling must not resize the grid or button")
+assert(gridSize == h.card("B").Size and buttonSize == animatedButton.Size, "Scaling must not resize the grid or button")
 assert(h.detail.NameLabel.Text == "Beta" and h.detail.PriceLabel.Text == "$51")
 assert(h.detail.RarityLabel.TextColor3 == "color-Rare")
 assert(h.claim.NameLabel.Text == "CLAIM" and h.claim.Active and h.bg.ClaimableGradient.Enabled and not h.bg.DisabledGradient.Enabled)
-assert(h.items.IndexItem_A.LayoutOrder < h.items.IndexItem_B.LayoutOrder, "Equal order must sort by ID")
-assert(h.items.IndexItem_B.PetButton.Icon.Image == "icon-B")
+assert(h.card("A").LayoutOrder < h.card("B").LayoutOrder, "Equal order must sort by ID")
+assert(h.card("B").PetButton.Icon.Image == "icon-B")
 assert(h.bar.Size.X.Scale == 0.5 and h.bar.Size.Y.Scale == 0.95 and h.bar.Size.Y.Offset == 2)
 assert(h.progress.ProgressLabel.Text == "Unlocked: 2 / 4 ")
-assert(h.home.dot and h.home.focus == h.items.IndexItem_B.PetButton)
-assert(h.items.IndexItem_A.PetButton.BackgroundFrame.Rarity == "Common", "Claimed cards retain their rarity background")
-assert(h.items.IndexItem_B.PetButton.BackgroundFrame.Rarity == "Rare", "Claimable cards use their rarity background")
-assert(h.items.IndexItem_C.PetButton.BackgroundFrame.Rarity == "Mythical", "Locked cards also use their rarity background")
+assert(h.home.dot and h.home.focus == h.card("B").PetButton)
+assert(h.card("A").PetButton.BackgroundFrame.Rarity == "Common", "Claimed cards retain their rarity background")
+assert(h.card("B").PetButton.BackgroundFrame.Rarity == "Rare", "Claimable cards use their rarity background")
+assert(h.card("C").PetButton.BackgroundFrame.Rarity == "Mythical", "Locked cards also use their rarity background")
 for _, case in ipairs({
 	{ price = 1_997, expected = "$999" },
 	{ price = 1_999, expected = "$1K" },
@@ -278,7 +326,7 @@ h.service.IndexRewardClaimed:Fire("B")
 h.requests[1]:resolve({ IsSuccess = true, ResultText = "Claimed!" })
 assertSelection(h, "C")
 assert(h.detail.NameLabel.Text == "???" and h.claim.NameLabel.Text == "LOCKED", "Late success must retain the current selection")
-assert(not h.items.IndexItem_B.PetButton.Dot.Visible and not h.home.dot)
+assert(not h.card("B").PetButton.Dot.Visible and not h.home.dot)
 h.select("B")
 assert(h.claim.NameLabel.Text == "CLAIMED" and h.bg.DisabledGradient.Enabled and not h.bg.ClaimableGradient.Enabled)
 h.claim.Activated:Fire()
@@ -316,7 +364,7 @@ local empty = harness()
 empty.state:resolve({ DiscoveryLog = {}, RewardClaimLog = {}, CollectionProgress = { CollectedCount = 0, TotalCount = 4 } })
 empty.open()
 assertSelection(empty, "A")
-assert(empty.home.focus == empty.items.IndexItem_A.PetButton and empty.claim.NameLabel.Text == "LOCKED")
+assert(empty.home.focus == empty.card("A").PetButton and empty.claim.NameLabel.Text == "LOCKED")
 local claimed = harness()
 claimed.state:resolve({ DiscoveryLog = { C = true }, RewardClaimLog = { C = true }, CollectionProgress = { CollectedCount = 1, TotalCount = 4 } })
 claimed.open()
@@ -400,4 +448,77 @@ short.open()
 short.nextFrame()
 short.afterAnimation()
 assert(short.items.CanvasPosition.Y == 0, "A short canvas must not produce negative scroll limits")
+
+local fishData = require("../src/ReplicatedFirst/Data/FishesData")
+local zonesData = require("../src/ReplicatedFirst/Data/ZonesData")
+local full = harness(fishData, zonesData)
+full.state:resolve({
+	DiscoveryLog = { Fish_1301 = true, Fish_R_001 = true },
+	RewardClaimLog = {},
+	CollectionProgress = { CollectedCount = 2, TotalCount = 131 },
+})
+local totalCards = 0
+for _, area in ipairs(full.items:GetChildren()) do
+	if area.Visible then
+		for _, card in ipairs(area.PetsFrame:GetChildren()) do
+			if card.Visible then
+				totalCards += 1
+				assert(card.Name:sub(1, 10) == "IndexItem_", "Only fish cards may be displayed inside an area grid")
+			end
+		end
+	end
+end
+assert(totalCards == 131 and not full.items.AreaTemplate.Visible, "All fish appear once, with sample cards hidden")
+for order, zone in ipairs(FishingDepth.Sort(zonesData)) do
+	local area = full.items:WaitForChild("IndexArea_" .. zone.ZoneId)
+	assert(area.LayoutOrder == order and area.imageFrame.TextLabel.Text == zone.DisplayName)
+	assert(area.imageFrame.ImageLabel.Visible and area.imageFrame.ImageLabel.Image == zone.Icon)
+end
+for fishId, fish in pairs(fishData) do
+	local areaId = if fish.Zone == "nil" then fish.Rarity else fish.Zone
+	assert(full.card(fishId).Parent.Parent.Name == "IndexArea_" .. areaId, "Fish belongs to its configured section")
+end
+local toxic = full.items.IndexArea_Zone_12
+local exclusive = full.items.IndexArea_Exclusive
+local event = full.items.IndexArea_Event
+assert(exclusive.LayoutOrder == 16 and exclusive.imageFrame.TextLabel.Text == "Exclusive")
+assert(event.LayoutOrder == 17 and event.imageFrame.TextLabel.Text == "Event")
+assert(exclusive.imageFrame.ImageLabel.Image == "" and not exclusive.imageFrame.ImageLabel.Visible)
+assert(event.imageFrame.ImageLabel.Image == "" and not event.imageFrame.ImageLabel.Visible)
+assert(toxic.ProgressFrame.ProgressLabel.Text == "1 / 9 " and toxic.ProgressFrame.ProgressBar.Size.X.Scale == 1 / 9)
+assert(exclusive.ProgressFrame.ProgressLabel.Text == "1 / 5 ")
+assert(event.ProgressFrame.ProgressLabel.Text == "0 / 6 " and not event.ProgressFrame.ProgressBar.Visible)
+assert(full.card("Fish_1301").LayoutOrder == 9, "The ninth fish must begin the third row")
+local function cardRowHeight(area)
+	local grid = area.PetsFrame
+	return area.Size.Y.Scale * grid.Size.Y.Scale
+		* (1 - grid.UIPadding.PaddingTop.Scale - grid.UIPadding.PaddingBottom.Scale) * grid.UIGridLayout.CellSize.Y.Scale
+end
+assert(toxic.Size.Y.Scale > exclusive.Size.Y.Scale and math.abs(cardRowHeight(toxic) - cardRowHeight(exclusive)) < 0.0001,
+	"A third row must expand the section while keeping the same card height")
+local toxicGrid = toxic.PetsFrame
+local usableHeight = toxicGrid.Size.Y.Scale * (1 - toxicGrid.UIPadding.PaddingTop.Scale)
+local thirdRowBottom = toxicGrid.Size.Y.Scale * toxicGrid.UIPadding.PaddingTop.Scale
+	+ usableHeight * (3 * toxicGrid.UIGridLayout.CellSize.Y.Scale + 2 * toxicGrid.UIGridLayout.CellPadding.Y.Scale)
+assert(thirdRowBottom < toxic.ProgressFrame.Position.Y.Scale - toxic.ProgressFrame.Size.Y.Scale / 2,
+	"The regional progress bar must start below the third row")
+full.open()
+assert(full.home.focus == full.card("Fish_1301").PetButton, "Default focus follows visual group order")
+full.service.IndexDiscovered:Fire("Fish_E_001", { CollectedCount = 3, TotalCount = 131 })
+assert(event.ProgressFrame.ProgressLabel.Text == "1 / 6 " and event.ProgressFrame.ProgressBar.Visible)
+assert(toxic.ProgressFrame.ProgressLabel.Text == "1 / 9 " and full.progress.ProgressLabel.Text == "Unlocked: 3 / 131 ")
+full.select("Fish_E_001")
+full.claim.Activated:Fire()
+assert(full.requests[1].itemId == "Fish_E_001", "Special fish use the same per-fish reward path")
+assert(#full.warnings == 0, "Configured zones and specialty groups never show sample art or emit missing-icon warnings")
+
+local missing = harness({ A = fishData.Fish_101 }, {
+	Zone_1 = { ZoneId = "Zone_1", MinDepth = 0, DisplayName = "Shallows" },
+})
+missing.state:resolve({ DiscoveryLog = {}, RewardClaimLog = {}, CollectionProgress = { CollectedCount = 0, TotalCount = 1 } })
+assert(missing.items.IndexArea_Zone_1.imageFrame.ImageLabel.Image == "")
+missing.open()
+missing.close()
+missing.open()
+assert(#missing.warnings == 1 and missing.warnings[1][2] == "Zone_1", "A missing image clears the template and warns once")
 print("IndexGuiMigration.test.lua passed")

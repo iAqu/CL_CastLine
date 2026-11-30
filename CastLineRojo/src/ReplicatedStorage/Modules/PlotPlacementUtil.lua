@@ -47,7 +47,7 @@ function PlotPlacementUtil.GetItemUid(placements, slot)
 	return nil
 end
 
-function PlotPlacementUtil.Reconcile(placements, items, capacity)
+function PlotPlacementUtil.Reconcile(placements, items, capacity, fishes)
 	local numbered = PlotPlacementUtil.CoerceNumericKeys(placements)
 	local slots = {}
 	for slot in numbered do
@@ -61,7 +61,9 @@ function PlotPlacementUtil.Reconcile(placements, items, capacity)
 	local firstFree = 1
 	for _, slot in slots do
 		local uid = PlotPlacementUtil.GetItemUid(numbered, slot)
-		if not uid or seen[uid] or typeof(items[uid]) ~= "table" then
+		local record = uid and items[uid]
+		local itemId = if typeof(record) == "table" then record.ItemId else nil
+		if not uid or seen[uid] or typeof(itemId) ~= "string" or fishes[itemId] == nil then
 			continue
 		end
 		local target = slot

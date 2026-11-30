@@ -267,7 +267,7 @@ local function claimHook(player, state)
 		weight = state.weight,
 		catchId = fish.FishID,
 		catchKind = "Fish",
-		catchChanceDenominator = fish.DisplayChance,
+		catchChanceDenominator = 1,
 		isNewDiscovery = true,
 	}
 end

@@ -77,6 +77,10 @@ local workspace = {
 		return workspaceChildren[name]
 	end,
 }
+local plotWorkspacePath = "src/ReplicatedStorage/Modules/PlotWorkspaceUtil.lua"
+local plotWorkspace = assert(load(read(plotWorkspacePath), plotWorkspacePath, "t", setmetatable({
+	game = { GetService = function() return workspace end },
+}, { __index = getfenv() })))()
 
 local motionPath = "src/ReplicatedStorage/Modules/PlotFishMotion.lua"
 local motion = assert(load(
@@ -84,9 +88,7 @@ local motion = assert(load(
 	motionPath,
 	"t",
 	setmetatable({
-		game = { GetService = function(_, name)
-			return if name == "Workspace" then workspace else httpService
-		end },
+		game = { GetService = function() return httpService end },
 		require = function(module)
 			return module
 		end,
@@ -94,6 +96,7 @@ local motion = assert(load(
 			PlotPlacementUtil = { CAPACITY = 10 },
 			FishingAssets = { GetFish = function(name) return templates[name] end },
 			ItemStatUtil = stats,
+			PlotWorkspaceUtil = plotWorkspace,
 		} },
 		Vector3 = vector,
 		Vector2 = vector2,

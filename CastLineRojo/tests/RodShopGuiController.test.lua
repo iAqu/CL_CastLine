@@ -16,6 +16,7 @@ assert(h.list.CanvasPosition.X == 350, "Horizontal rod shop layouts must center 
 local target
 for _, card in ipairs(h.cards) do if card.Name == "b" then target = card end end
 assert(target.EquipedButton.Visible and not target.BuyButton.Visible, "New inventory signal must win over the initial request")
+assert(target.Information.Luck.Label.Text == "Power" and target.Information.Luck.Counter.Text == "+20%")
 assert(target.Information.Weight.Counter.Text == "1234567 kg")
 assert(h:getCard("a").Information.Weight.Counter.Text == "")
 h:flush()
@@ -82,6 +83,7 @@ buyButton.Activated:Fire()
 assert(h.purchases[1].id == "b")
 h.purchases[1].resolve({ ok = false, message = "Not enough cash" })
 assert(h.error == "Not enough cash" and buyButton.Interactable)
+assert(h.purchaseSounds == 0, "A rejected purchase must be silent")
 
 h:setCash(100)
 expectGradient(buyButton, true, "Cash equal to the price must switch to the can-buy gradient")
@@ -110,7 +112,10 @@ expectGradient(buyButton, true, "An in-flight purchase must keep the eligibility
 assert(not buyButton.Interactable)
 buyButton.Activated:Fire()
 assert(#h.purchases == 3, "An in-flight purchase must reject another click")
+h.service.InventoryChanged:Fire(purchased)
+assert(h.purchaseSounds == 0, "Inventory broadcasts must be silent even during a purchase")
 h.purchases[3].resolve(purchased)
+assert(h.purchaseSounds == 1, "A successful purchase must play once on its response")
 assert(not buyButton.Visible and h:getCard("b").EquipedButton.Visible, "A purchased rod must show its equipped state")
 
 h:setCash(200)
@@ -133,3 +138,7 @@ local equipButton = h:getCard("Rod_102").EquipButton
 guideTarget, guideDetail = h.controller:GetOnboardingTarget()
 assert(h.gui.Enabled and h.focus == equipButton and guideTarget == equipButton and guideDetail == "RodEquipPrompt",
 	"Entering the shop with Park Rod owned must focus its equip button even with low cash")
+equipButton.Activated:Fire()
+assert(h.equips[1].id == "Rod_102")
+h.equips[1].resolve({ ok = true, ownedRods = { a = true, Rod_102 = true }, equippedRodId = "Rod_102" })
+assert(h.purchaseSounds == 0, "Equipping an owned rod must be silent")

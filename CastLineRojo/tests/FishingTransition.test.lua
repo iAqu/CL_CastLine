@@ -20,7 +20,6 @@ local function fixture(deferBegin: boolean?, startOutside: boolean?, deferCast: 
 	local purchaseFinished = nil
 	local purchaseRequests, tasks = {}, {}
 	local paidBaitReady, promptError, pickerBusy = false, nil, false
-	local pickerShows, pickerDestroys = 0, 0
 	local fishingAudio = { active = false, starts = 0 }
 	local effectAudio = { clears = 0, refreshes = 0, preloads = 0 }
 	local function signal()
@@ -256,6 +255,7 @@ local function fixture(deferBegin: boolean?, startOutside: boolean?, deferCast: 
 	end
 	local fishingService = {
 		CatchEscaped = signal(),
+		CatchHooked = signal(),
 		AnalyticsPresentation = { Fire = function() end },
 		JoinEvent = function(_, slotId)
 			return {
@@ -271,9 +271,10 @@ local function fixture(deferBegin: boolean?, startOutside: boolean?, deferCast: 
 				return resolved({
 					ok = true,
 					token = "test",
-					rodId = "Rod_101",
+					rodId = "Rod_101", baitId = "Bait_102", initialYaw = 0, meterStartsAt = 0,
 					baitQuotes = { Premium = { productId = 1234, credits = 0 } },
 					lesson = lesson,
+					maxDepth = if lesson == "FinalCatch" then 81 else 52,
 					guideBaitId = if lesson == "FinalCatch" then "Bait_102" else nil,
 				})
 			end
@@ -300,8 +301,8 @@ local function fixture(deferBegin: boolean?, startOutside: boolean?, deferCast: 
 			end
 			return resolved({ ok = true, initialYaw = 0, luck = 7.25, lesson = lesson })
 		end,
-		Cast = function(_, _, progress)
-			assert(progress == nil, "The server owns the meter progress")
+		Cast = function(_, token, ...)
+			assert(type(token) == "string" and select("#", ...) == 0, "Send only the cast token")
 			assert(sequence.clickSounds == 1, "Local click feedback must occur before the server request")
 			if deferCast then
 				return {
@@ -358,7 +359,8 @@ local function fixture(deferBegin: boolean?, startOutside: boolean?, deferCast: 
 		},
 		Config = config,
 		RodsData = { Rod_101 = { Model = "Alien Antenna", MaxWeight = 10 } },
-		BaitsData = { Bait_102 = { Model = "1", DisplayName = "Caterpillar" } },
+		BaitsData = { Bait_102 = { Model = "1", DisplayName = "Caterpillar", BaitPower = 1 } },
+		BaitInventory = { GetAsset = function() return object("Part") end },
 		PurchaseData = {},
 		FishingBaitConfig = { PurchaseId = "PremiumBait" },
 		FishesData = {},
@@ -372,12 +374,10 @@ local function fixture(deferBegin: boolean?, startOutside: boolean?, deferCast: 
 					return if gui.Enabled and baitId == "Bait_102" then guideButton else nil
 				end,
 				Show = function()
-					pickerShows += 1
 					gui.Enabled = true
 				end,
 				SetBusy = function(value) pickerBusy = value end,
 				Destroy = function()
-					pickerDestroys += 1
 					gui.Enabled = false
 				end,
 			}
@@ -425,13 +425,16 @@ local function fixture(deferBegin: boolean?, startOutside: boolean?, deferCast: 
 				vignetteGui.Enabled = true
 					assert(options.fixedCast and options.launchPosition == start.Position)
 					assert(options.castGroundY == -1, "Pass the rig's ground height to the cast presentation")
-					assert(options.initialLuck == 7.25, "Forward the server's initial luck to the presentation")
+					assert(options.depthCast and options.initialLuck == 2, "Prepare the cast with the equipped bait")
 					assert(options.waterSurfaceY == nil, "Ignore the legacy water height on FishingStartPart")
 				sequence = {
 					phase = "Preparing",
 					gui = object("ScreenGui"),
 					bitePrompt = addSceneGui("BillboardGui", false, false, true),
 					continueLabel = object("TextLabel"),
+					GetDeepCatchCoverOpacity = function(self, now)
+						return if self.coverAt then config.GetDeepCatchCoverOpacity(now, self.coverAt) else 0
+					end,
 					RefreshSoundSetting = function() end,
 					Update = function(self, now)
 						if self.phase == "Reeling" and now >= self.reelStarted + reelDuration then
@@ -448,7 +451,7 @@ local function fixture(deferBegin: boolean?, startOutside: boolean?, deferCast: 
 						self.keepFail = keepFail
 						self.destroyCount = (self.destroyCount or 0) + 1
 					end,
-					options = {meterStartsAt = 0},
+					options = options,
 					BeginCast = function(self)
 						self.phase = "Casting"
 						self.meterLocks = (self.meterLocks or 0) + 1
@@ -487,17 +490,20 @@ local function fixture(deferBegin: boolean?, startOutside: boolean?, deferCast: 
 		Animation = object("Folder", { Fishing = object("Folder", { CastRod = object("Animation") }) }),
 	})
 	storage.Packages = { Knit = "Knit" }
+	modules.UiConfettiUtil = { isOverlay = function() return false end }
 	storage.Modules = {
 		FishingOnboarding = "FishingOnboarding",
 		FishingAnalyticsPresentation = "FishingAnalyticsPresentation",
 		PetFeatureConfig = "PetFeatureConfig",
 		FishingRigUtil = "FishingRigUtil",
 		FishingVisibility = "FishingVisibility",
+		UiConfettiUtil = "UiConfettiUtil",
 		FishingCastSequence = "FishingCastSequence",
 		FishingAudio = "FishingAudio",
 		FishingConfig = "Config",
 		FishingAssets = "FishingAssets",
 		FishingBaitSelect = "FishingBaitSelect",
+		BaitInventory = "BaitInventory",
 		FishingBaitConfig = "FishingBaitConfig",
 		FishingSpotUtil = "FishingSpotUtil",
 		PlotWorkspaceUtil = "PlotWorkspaceUtil",
@@ -642,6 +648,7 @@ local function fixture(deferBegin: boolean?, startOutside: boolean?, deferCast: 
 	heartbeat:Fire()
 	return {
 		controller = controller,
+		clock = function() return now end,
 		plot = plot,
 		root = root,
 		character = character,
@@ -714,9 +721,7 @@ local function fixture(deferBegin: boolean?, startOutside: boolean?, deferCast: 
 		baitVisible = function() return baitGui.Enabled == true end,
 		guideButton = guideButton,
 		vignetteVisible = function() return vignetteGui.Enabled == true end,
-		pickerShows = function() return pickerShows end,
-		pickerDestroys = function() return pickerDestroys end,
-		choose = function(baitId) chooseBait(baitId or "NONE") end,
+		choose = function() end,
 		cashVisible = function() return homeGui.Enabled and bottom.Visible and currency.Visible and wins.Visible end,
 		backpackVisible = function() return homeGui.Enabled and backpack.Visible end,
 		sequence = function()
@@ -738,9 +743,33 @@ local function fixture(deferBegin: boolean?, startOutside: boolean?, deferCast: 
 		end,
 	}
 end
-local function revealPicker(fishing)
+local function revealMeter(fishing)
 	fishing.advance(0.121)
 	fishing.advance(0.101)
+end
+
+do
+	local fishing = fixture()
+	revealMeter(fishing)
+	local sequence = fishing.sequence()
+	sequence.coverAt = fishing.clock() + 1
+	fishing.advance(0.60)
+	assert(fishing.covered() == 0, "Bait must remain visible through settling")
+	fishing.advance(0.19)
+	assert(math.abs(fishing.covered() - 0.5) < 1e-8, "Fade after settling")
+	fishing.advance(0.18)
+	assert(fishing.covered() == 1, "Hold black immediately before the cut")
+	fishing.advance(0.03)
+	assert(fishing.covered() == 1, "Cut to POV while the cover is opaque")
+	fishing.advance(0.225)
+	assert(math.abs(fishing.covered() - 0.5) < 1e-8, "Reveal the swimming POV over 0.45 seconds")
+	fishing.advance(0.226)
+	assert(fishing.covered() == 0 and fishing.sequence() == sequence, "Reveal does not finish the fishing session")
+	sequence.coverAt = fishing.clock() + 0.03
+	fishing.advance(0.016)
+	assert(fishing.covered() == 1)
+	fishing.abort()
+	assert(fishing.covered() == 0 and fishing.camera.CameraType == "Custom", "Cancel cleans up the black cover")
 end
 
 for _, height in { -10, 20 } do
@@ -749,51 +778,26 @@ for _, height in { -10, 20 } do
 	assert(#fishing.requests == 0, "Do not enter outside the horizontal footprint")
 	fishing.move(10, height)
 	assert(#fishing.requests == 1, "Enter at the horizontal edge regardless of height")
-	fishing.requests[1]({ ok = true, token = "height-test", rodId = "Rod_101" })
-	revealPicker(fishing)
-	assert(fishing.baitVisible(), "Open the bait picker at either height")
+	fishing.requests[1]({ ok = true, token = "height-test", rodId = "Rod_101", baitId = "Bait_102", initialYaw = 0, meterStartsAt = 0 })
+	revealMeter(fishing)
+	assert(fishing.sequence() and not fishing.baitVisible(), "Start the meter at either height: " .. table.concat(fishing.warnings, "; "))
 end
 
-do
-	local fishing = fixture(false, false, false, "FinalCatch")
-	revealPicker(fishing)
-	assert(fishing.baitVisible() and fishing.cashVisible() and fishing.pickerShows() == 1)
-	local active, hint, baitButton, message = fishing.controller:GetOnboardingHint()
-	assert(active and not hint and baitButton == fishing.guideButton and message == "SELECT CATERPILLAR",
-		"The final catch must point to the configured bait button and name the bait")
-	fishing.choose("Bait_104")
-	assert(fishing.notices[1] == "Select Caterpillar." and fishing.baitVisible() and #fishing.selections == 0)
-	assert(select(3, fishing.controller:GetOnboardingHint()) == fishing.guideButton,
-		"A rejected selection must keep guiding the player")
-	fishing.choose("Bait_102")
-	assert(fishing.selections[1] == "Bait_102")
-	local casting, castHint, staleTarget, staleMessage = fishing.controller:GetOnboardingHint()
-	assert(casting and castHint == "FinalCast" and not staleTarget and not staleMessage)
+for _, stage in ipairs({ "FirstCatch", "FinalCatch" }) do
+	local fishing = fixture(false, false, false, stage)
+	revealMeter(fishing)
 	local sequence = fishing.sequence()
-	assert(sequence, "Selecting bait must start the teaching sequence")
-	for _, phase in ipairs({ "Nibbling", "Bite", "Bite", "Struggling" }) do
-		sequence.phase = phase
-		fishing.advance(0.016)
-		assert(#fishing.warnings == 0 and fishing.controller:IsPreparing(), "The lesson must remain active")
-		assert(
-			sequence.bitePrompt.Enabled == (phase == "Bite"),
-			"The final lesson has incorrect prompt visibility during " .. phase
-		)
-		assert(
-			not fishing.castPrompt.Visible and not sequence.continueLabel.Visible,
-			"Hide duplicate fishing instructions"
-		)
-		if phase == "Bite" then
-			local active, hint = fishing.controller:GetOnboardingHint()
-			assert(active and hint == "Hook", "Show the onboarding hook instruction alongside the bite prompt")
-		end
-	end
+	assert(sequence and sequence.options.guide and not sequence.options.tutorial)
+	assert(sequence.options.guideCastDepth == (if stage == "FinalCatch" then 81 else nil))
+	assert(fishing.castPrompt.Visible, "Keep the real cast meter prompt for both guide casts")
+	sequence.phase = "Caught"
+	fishing.advance(0.016)
+	assert(sequence.continueLabel.Visible and #fishing.warnings == 0, "Keep the real continue prompt")
 end
 
 do
 	local fishing = fixture(false, false, true)
-	revealPicker(fishing)
-	assert(not fishing.gamepadA(), "The picker owns A until a bait is chosen")
+	revealMeter(fishing)
 	fishing.choose()
 	fishing.setUiBlocking(true)
 	assert(not fishing.gamepadA(), "Pass A to an open menu, popup or text box")
@@ -819,19 +823,14 @@ do
 	assert(not fishing.controller:IsPreparing() and not fishing.gamepadA(), "Restore A when fishing ends")
 end
 
-local exitPicker = fixture(false, false, false, "FinalCatch")
-exitPicker.advance(0.121)
-local entering, enteringHint, enteringTarget = exitPicker.controller:GetOnboardingHint()
-assert(entering and not enteringHint and not enteringTarget, "Keep the spotlight hidden during the entry transition")
-exitPicker.advance(0.101)
-assert(select(3, exitPicker.controller:GetOnboardingHint()) == exitPicker.guideButton)
-exitPicker.controller:ReturnToSpawn()
-exitPicker.choose("Bait_102")
-assert(#exitPicker.selections == 0, "A must not select a bait after closing the picker")
-local returningLesson, returnHint, returnTarget = exitPicker.controller:GetOnboardingHint()
-assert(returningLesson and not returnHint and not returnTarget, "Clear the spotlight when the picker starts closing")
-exitPicker.abort()
-assert(not exitPicker.controller:GetOnboardingHint() and not exitPicker.baitVisible())
+local returningGuide = fixture(false, false, false, "FinalCatch")
+returningGuide.advance(0.121)
+assert(not returningGuide.castPrompt.Visible, "Keep the prompt hidden while the entry cover is active")
+returningGuide.advance(0.101)
+assert(returningGuide.sequence().options.guide)
+returningGuide.controller:ReturnToSpawn()
+returningGuide.abort()
+assert(not returningGuide.controller:IsPreparing() and not returningGuide.baitVisible())
 
 do
 	local fishing = fixture()
@@ -840,7 +839,7 @@ do
 		pair.visible.Enabled, pair.hidden.Enabled = true, true
 		assert(not pair.visible.Enabled and not pair.hidden.Enabled, "Hold both original states hidden")
 	end
-	revealPicker(fishing)
+	revealMeter(fishing)
 	fishing.choose()
 	local addedWorld = fishing.addSceneGui("SurfaceGui", false, true)
 	local ripple = fishing.addSceneGui("SurfaceGui", false, true, true)
@@ -880,12 +879,12 @@ for _, exit in ipairs({ "abort", "die", "prepareFailure", "sequenceFailure" }) d
 		fishing.failCreate()
 		fishing.advance(0.121)
 	elseif exit == "sequenceFailure" then
-		revealPicker(fishing)
+		revealMeter(fishing)
 		fishing.choose()
 		fishing.sequence().Update = function() error("Sequence update failed") end
 		fishing.advance(0.016)
 	else
-		revealPicker(fishing)
+		revealMeter(fishing)
 		fishing[exit]()
 	end
 	for _, pair in ipairs(fishing.sceneGuis) do
@@ -910,25 +909,12 @@ assert(not normal.sequence() and not normal.baitVisible(), "Keep the selection h
 assert(not normal.cashVisible(), "Keep the HUD hidden under the entry cover")
 assert(normal.fishingAudio.active and normal.fishingAudio.starts == 1, "Preparing the covered fishing scene must start ocean audio once")
 normal.advance(0.09)
-assert(not normal.baitVisible() and normal.pickerShows() == 0, "Keep the picker hidden while fading out")
+assert(not normal.baitVisible() and not normal.sequence(), "Wait for the scene reveal before starting the meter")
 normal.advance(0.011)
-assert(normal.baitVisible() and not normal.sequence(), "Select bait before starting the meter")
-assert(normal.covered() == 0 and normal.pickerShows() == 1, "Show the picker as soon as the entry cover clears")
-assert(normal.cashVisible() and not normal.backpackVisible(), "Show only the cash HUD during selection")
-normal.advance(0.016)
-assert(normal.pickerShows() == 1, "Subsequent frames must not restart the picker animation")
-normal.choose("Unaffordable")
-assert(
-	normal.notices[1] == "Not enough cash" and normal.cashVisible() and normal.baitVisible() and not normal.sequence(),
-	"Keep cash and the picker visible after an unaffordable purchase"
-)
-normal.tap()
-assert(not normal.sequence(), "Scene input during selection must not cast")
-normal.choose()
 assert(normal.sequence() and normal.sequence().phase == "Preparing" and not normal.baitVisible())
+assert(normal.covered() == 0)
+assert(not normal.cashVisible() and not normal.backpackVisible())
 assert(normal.vignetteVisible(), "The fishing HUD filter must allow the sequence to enable its vignette")
-assert(normal.pickerDestroys() == 1, "Choosing bait must clean up the picker")
-assert(not normal.cashVisible(), "Hide cash when the casting meter opens")
 normal.tap()
 normal.tap()
 assert(
@@ -963,15 +949,8 @@ normal.toggleSound()
 assert(normal.effectAudio.refreshes == 1, "Sound settings must reach tails outside fishing")
 assert(normal.camera.FieldOfView == 70 and not normal.controller:IsPreparing())
 assert(#normal.warnings == 0)
-local purchased = fixture()
-revealPicker(purchased)
-purchased.choose("PaidBait")
-assert(
-	purchased.sequence() and not purchased.baitVisible() and not purchased.cashVisible(),
-	"A successful purchase must close the picker and cash HUD"
-)
 local delayedCast = fixture(false, false, true)
-revealPicker(delayedCast)
+revealMeter(delayedCast)
 delayedCast.choose()
 delayedCast.tap()
 assert(delayedCast.sequence().clickSounds == 1 and delayedCast.sequence().casts == nil,
@@ -987,7 +966,7 @@ assert(delayedCast.sequence().casts == 1 and delayedCast.sequence().phase == "Ca
 assert(delayedCast.sequence().clickSounds == 1, "Server confirmation must not repeat the click feedback")
 for _, phase in ipairs({ "Waiting", "Escaped" }) do
 	local reeled = fixture()
-	revealPicker(reeled)
+	revealMeter(reeled)
 	reeled.choose()
 	reeled.sequence().phase = phase
 	reeled.tap()
@@ -1012,7 +991,7 @@ for _, phase in ipairs({ "Waiting", "Escaped" }) do
 end
 for _, delay in ipairs({ 0.1, reelDuration + 0.1 }) do
 	local cancelled = fixture()
-	revealPicker(cancelled)
+	revealMeter(cancelled)
 	cancelled.choose()
 	cancelled.sequence().phase = "Waiting"
 	cancelled.tap()
@@ -1027,18 +1006,16 @@ for _, steps in ipairs({ { 0.06 }, { 0.121, 0.05 }, { 0.121, 0.101 } }) do
 	for _, dt in ipairs(steps) do
 		interrupted.advance(dt)
 	end
-	local pickerShows = interrupted.pickerShows()
 	interrupted.abort()
 	assert(not interrupted.locked() and not interrupted.root.Anchored and interrupted.covered() == 0)
 	assert(interrupted.cashVisible() and interrupted.backpackVisible(), "Restore the HUD after character removal")
-	assert(not interrupted.baitVisible() and interrupted.pickerDestroys() == (#steps - 1), "Clean up a bound picker on abort")
+	assert(not interrupted.baitVisible(), "The bait picker stays closed after abort")
 	interrupted.advance(5)
 	assert(not interrupted.controller:IsPreparing(), "Cancelled transitions must not reopen")
-	assert(interrupted.pickerShows() == pickerShows, "An interrupted entry must not replay the picker animation")
 	assert(not interrupted.fishingAudio.active, "Interrupted transitions must leave ocean audio stopped")
 end
 local returning = fixture()
-revealPicker(returning)
+revealMeter(returning)
 returning.choose()
 returning.controller:ReturnToSpawn()
 returning.advance(0.15)
@@ -1054,7 +1031,7 @@ failed.advance(0.101)
 assert(not failed.locked() and failed.covered() == 0 and #failed.warnings == 1)
 assert(not failed.fishingAudio.active and failed.fishingAudio.starts == 0, "Failed preparation must never start ocean audio")
 local dead = fixture()
-revealPicker(dead)
+revealMeter(dead)
 dead.choose()
 assert(dead.fishingAudio.active)
 dead.die()
@@ -1062,7 +1039,7 @@ assert(dead.sequence().keepFail == false, "Death must not preserve a failure tai
 assert(not dead.fishingAudio.active and not dead.controller:IsPreparing(), "Death must stop ocean audio")
 assert(not dead.vignetteVisible(), "Death must clean up the vignette")
 local broken = fixture()
-revealPicker(broken)
+revealMeter(broken)
 broken.choose()
 assert(broken.fishingAudio.active)
 broken.sequence().Update = function() error("Sequence update failed") end
@@ -1083,13 +1060,13 @@ noMarker.plot.children.FishingStartPart = nil
 noMarker.move(0)
 assert(#noMarker.requests == 0 and #noMarker.warnings == 0, "An unconfigured plot must be ignored")
 local missingSpawn = fixture()
-revealPicker(missingSpawn)
+revealMeter(missingSpawn)
 missingSpawn.plot.children.AreaSpawnPoint = nil
 missingSpawn.controller:ReturnToSpawn()
 missingSpawn.advance(0.31)
 assert(missingSpawn.character.teleports == 1 and missingSpawn.root.Position.X == 0, "Cancel falls back to entry")
 local cancelledAtHome = fixture()
-revealPicker(cancelledAtHome)
+revealMeter(cancelledAtHome)
 cancelledAtHome.controller:ReturnToSpawn()
 cancelledAtHome.advance(0.31)
 assert(cancelledAtHome.root.Position.X == 100, "Cancel returns to the assigned plot spawn")
@@ -1120,9 +1097,9 @@ entering.tap()
 assert(entering.covered() == 1 and entering.camera.CameraType == "Scriptable" and not entering.root.Anchored,
 	"Keep the fishing camera completely hidden until server confirmation")
 assert(not entering.fishingAudio.active, "Wait to prepare the fishing scene until the server confirms")
-assert(not entering.baitVisible() and entering.pickerShows() == 0 and #entering.selections == 0 and #entering.notices == 0)
+assert(not entering.baitVisible() and not entering.sequence() and #entering.selections == 0 and #entering.notices == 0)
 assert(#entering.requests == 3, "Retry when the profile is still loading")
-entering.requests[3]({ ok = true, token = "confirmed", rodId = "Rod_101" })
+entering.requests[3]({ ok = true, token = "confirmed", rodId = "Rod_101", baitId = "Bait_102", initialYaw = 0, meterStartsAt = 0 })
 assert(entering.root.Anchored and entering.locked() and entering.camera.CFrame == previewFrame)
 assert(entering.covered() == 1 and entering.fishingAudio.active and not entering.baitVisible(),
 	"Prepare the confirmed scene behind the opaque cover")
@@ -1131,24 +1108,25 @@ entering.advance(0.05)
 assert(entering.covered() > 0 and entering.covered() < 1 and not entering.baitVisible(),
 	"Keep bait unavailable throughout the reveal")
 entering.advance(0.051)
-assert(entering.baitVisible() and entering.pickerShows() == 1 and #entering.requests == 3,
-	"Show the confirmed picker once after the reveal")
+local enteredSequence = entering.sequence()
+assert(enteredSequence and enteredSequence.phase == "Preparing" and not entering.baitVisible() and #entering.requests == 3,
+	"Start the cast meter directly after the reveal")
 entering.advance(0.25)
-assert(entering.pickerShows() == 1)
+assert(entering.sequence() == enteredSequence)
 
 local earlyReply = fixture(true)
-earlyReply.requests[1]({ ok = true, token = "early", rodId = "Rod_101" })
+earlyReply.requests[1]({ ok = true, token = "early", rodId = "Rod_101", baitId = "Bait_102", initialYaw = 0, meterStartsAt = 0 })
 assert(earlyReply.root.Anchored and not earlyReply.baitVisible())
-revealPicker(earlyReply)
-assert(earlyReply.baitVisible() and earlyReply.pickerShows() == 1)
+revealMeter(earlyReply)
+assert(earlyReply.sequence() and earlyReply.sequence().phase == "Preparing" and not earlyReply.baitVisible())
 
 local rejected = fixture(true)
-revealPicker(rejected)
+revealMeter(rejected)
 rejected.requests[1]({ ok = false, message = "Fishing rod unavailable" })
 assert(rejected.camera.CameraType == "Custom" and rejected.covered() == 1 and not rejected.root.Anchored,
 	"Restore the world camera before fading out of a rejection")
 assert(rejected.camera.CFrame.Position.Magnitude == 0 and rejected.camera.FieldOfView == 70)
-assert(rejected.notices[1] == "Fishing rod unavailable" and rejected.pickerShows() == 0)
+assert(rejected.notices[1] == "Fishing rod unavailable" and not rejected.sequence())
 rejected.advance(0.05)
 assert(rejected.covered() > 0 and rejected.covered() < 1 and not rejected.baitVisible())
 rejected.advance(0.051)
@@ -1169,7 +1147,7 @@ assert(earlyRejection.covered() == 0 and not earlyRejection.locked())
 
 for _, invalidate in ipairs({ "leave", "die", "abort" }) do
 	local abandoned = fixture(true)
-	revealPicker(abandoned)
+	revealMeter(abandoned)
 	abandoned[invalidate]()
 	assert(abandoned.camera.CameraType == "Custom")
 	abandoned.advance(0.2)
@@ -1180,17 +1158,17 @@ for _, invalidate in ipairs({ "leave", "die", "abort" }) do
 end
 
 local missingDuringPreview = fixture(true)
-revealPicker(missingDuringPreview)
+revealMeter(missingDuringPreview)
 missingDuringPreview.plot.children.FishingStartPart = nil
 missingDuringPreview.advance(0.02)
-missingDuringPreview.requests[1]({ ok = true, token = "removed-spot", rodId = "Rod_101" })
+missingDuringPreview.requests[1]({ ok = true, token = "removed-spot", rodId = "Rod_101", baitId = "Bait_102", initialYaw = 0, meterStartsAt = 0 })
 assert(missingDuringPreview.camera.CameraType == "Custom" and missingDuringPreview.covered() == 1)
 missingDuringPreview.advance(0.101)
 assert(not missingDuringPreview.locked())
-assert(missingDuringPreview.cancellations[1] == "removed-spot" and missingDuringPreview.pickerShows() == 0)
+assert(missingDuringPreview.cancellations[1] == "removed-spot" and not missingDuringPreview.sequence())
 
 local timedOut = fixture(true)
-revealPicker(timedOut)
+revealMeter(timedOut)
 timedOut.advance(1.01)
 assert(timedOut.camera.CameraType == "Custom" and timedOut.covered() == 1 and not timedOut.baitVisible(),
 	"Restore the world camera while fully covered on timeout")
@@ -1211,16 +1189,16 @@ end
 assert(event.controller:JoinEvent(-7, onEventComplete), "Start an event entry from outside the trigger")
 assert(not event.controller:JoinEvent(-7, onEventComplete), "Ignore another click while the join is pending")
 assert(#event.eventRequests == 1 and event.eventRequests[1].slotId == -7, "Send the requested slot once")
-event.eventRequests[1].resolve({ ok = true, token = "event", rodId = "Rod_101" })
+event.eventRequests[1].resolve({ ok = true, token = "event", rodId = "Rod_101", baitId = "Bait_102", initialYaw = 0, meterStartsAt = 0 })
 assert(eventJoined == nil and not event.locked(), "Wait for the teleport when the response arrives first")
 event.move(0)
-revealPicker(event)
-assert(eventJoined and event.baitVisible() and #event.requests == 0, "Open the picker without sending a second Begin")
+revealMeter(event)
+assert(eventJoined and event.sequence() and not event.baitVisible() and #event.requests == 0, "Start the meter without sending a second Begin")
 
 local replaced = fixture(true, true)
 assert(replaced.controller:JoinEvent(-7, onEventComplete), "Start a join before the character changes")
 replaced.abort()
-replaced.eventRequests[1].resolve({ ok = true, token = "departed", rodId = "Rod_101" })
+replaced.eventRequests[1].resolve({ ok = true, token = "departed", rodId = "Rod_101", baitId = "Bait_102", initialYaw = 0, meterStartsAt = 0 })
 assert(eventJoined == false and replaced.cancellations[1] == "departed" and not replaced.locked(),
 	"Cancel a late token for a character that has left")
 
@@ -1228,7 +1206,7 @@ local lostSpot = fixture(true, true)
 assert(lostSpot.controller:JoinEvent(-7, onEventComplete), "Start a join while the spot exists")
 lostSpot.plot.children.FishingStartPart = nil
 lostSpot.advance(0.1)
-lostSpot.eventRequests[1].resolve({ ok = true, token = "lost-spot", rodId = "Rod_101" })
+lostSpot.eventRequests[1].resolve({ ok = true, token = "lost-spot", rodId = "Rod_101", baitId = "Bait_102", initialYaw = 0, meterStartsAt = 0 })
 assert(lostSpot.notices[1] == "Your fishing spot is unavailable." and lostSpot.cancellations[1] == "lost-spot",
 	"Report a spot lost during a join and cancel the late token")
 
@@ -1244,27 +1222,4 @@ do
 	assert(part.LocalTransparencyModifier == 1, "The observer's replacement rig still hides the original")
 	observer:Destroy()
 	assert(part.LocalTransparencyModifier == 0.25, "Restore the original transparency after both uses end")
-end
-
-do
-	local fishing = fixture()
-	revealPicker(fishing)
-	fishing.choose("Premium")
-	assert(#fishing.purchaseRequests == 1 and fishing.pickerBusy())
-	fishing.purchaseFinished(false, 9876)
-	assert(fishing.pickerBusy(), "Unrelated prompts must not unlock the bait picker")
-	fishing.purchaseFinished(false)
-	assert(fishing.baitVisible() and not fishing.pickerBusy(), "Cancel restores the picker")
-	fishing.showPromptError("Unavailable")
-	fishing.choose("Premium")
-	assert(fishing.notices[1] == "Unavailable" and not fishing.pickerBusy())
-	fishing.showPromptError(nil)
-	fishing.choose("Premium")
-	fishing.purchaseFinished(true)
-	assert(fishing.baitVisible() and not fishing.sequence() and #fishing.purchaseRequests == 3)
-	fishing.advance(0.51)
-	assert(fishing.pickerBusy() and not fishing.sequence() and #fishing.purchaseRequests == 3)
-	fishing.receiveBaitReceipt()
-	fishing.advance(0.51)
-	assert(fishing.sequence() and not fishing.baitVisible() and #fishing.purchaseRequests == 3)
 end

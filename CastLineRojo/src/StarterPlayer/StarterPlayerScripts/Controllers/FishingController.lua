@@ -1,4 +1,3 @@
-local MarketplaceService = game:GetService("MarketplaceService")
 local ContextActionService = game:GetService("ContextActionService")
 local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
@@ -13,14 +12,14 @@ local Workspace = game:GetService("Workspace")
 local Knit = require(ReplicatedStorage.Packages.Knit)
 local FishingRigUtil = require(ReplicatedStorage.Modules.FishingRigUtil)
 local FishingVisibility = require(ReplicatedStorage.Modules.FishingVisibility)
+local UiConfettiUtil = require(ReplicatedStorage.Modules.UiConfettiUtil)
 local FishingCastSequence = require(ReplicatedStorage.Modules.FishingCastSequence)
 local FishingAudio = require(ReplicatedStorage.Modules.FishingAudio)
 local FishingOnboarding = require(ReplicatedStorage.Modules.FishingOnboarding)
 local Analytics = require(ReplicatedStorage.Modules.FishingAnalyticsPresentation)
 local Config = require(ReplicatedStorage.Modules.FishingConfig)
 local FishingAssets = require(ReplicatedStorage.Modules.FishingAssets)
-local FishingBaitSelect = require(ReplicatedStorage.Modules.FishingBaitSelect)
-local BaitConfig = require(ReplicatedStorage.Modules.FishingBaitConfig)
+local BaitInventory = require(ReplicatedStorage.Modules.BaitInventory)
 local FishingSpotUtil = require(ReplicatedStorage.Modules.FishingSpotUtil)
 local PlotWorkspaceUtil = require(ReplicatedStorage.Modules.PlotWorkspaceUtil)
 local NotificationClient = require(ReplicatedStorage.Modules.NotificationClient)
@@ -31,7 +30,6 @@ local LoadingAttributes = require(ReplicatedFirst.LoadingAttributes)
 local fishingData = ReplicatedFirst:WaitForChild("Data")
 local RodsData = require(fishingData:WaitForChild("RodsData"))
 local BaitsData = require(fishingData:WaitForChild("BaitsData"))
-local PurchaseData = require(fishingData:WaitForChild("PurchaseData"))
 local FishesData = require(fishingData:WaitForChild("FishesData"))
 local PetFeatureConfig = require(ReplicatedStorage.Modules.PetFeatureConfig)
 local EggsData = if PetFeatureConfig.Enabled then require(fishingData:WaitForChild("EggsData")) else {}
@@ -110,34 +108,6 @@ local function hideSceneUi(state, playerGui: PlayerGui)
 	end
 end
 
-local function bindBaitCash(state, playerGui: PlayerGui, baitGui: ScreenGui): ScreenGui?
-	local homeGui = playerGui:FindFirstChild("HomeGui")
-	local bottom = homeGui and homeGui:FindFirstChild("BottomFrame")
-	local currency = bottom and bottom:FindFirstChild("CurrencyFrame")
-	local wins = currency and currency:FindFirstChild("Wins")
-	if not (homeGui and homeGui:IsA("ScreenGui") and wins and wins:IsA("GuiObject")) then
-		return nil
-	end
-
-	for _, branch in ipairs({ bottom, currency, wins }) do
-		for _, child in ipairs(branch.Parent:GetChildren()) do
-			if child:IsA("GuiObject") then
-				hold(state, child, "Visible", child == branch)
-			end
-		end
-	end
-
-	remember(state, homeGui, "Enabled", baitGui.Enabled)
-	local function syncCash()
-		if session == state and not state.restored and homeGui.Enabled ~= baitGui.Enabled then
-			homeGui.Enabled = baitGui.Enabled
-		end
-	end
-	table.insert(state.connections, baitGui:GetPropertyChangedSignal("Enabled"):Connect(syncCash))
-	table.insert(state.connections, homeGui:GetPropertyChangedSignal("Enabled"):Connect(syncCash))
-	return homeGui
-end
-
 local function hidePlayer(state, player: Player)
 	if player.Character then
 		state.visibility:HideCharacter(player.Character)
@@ -190,10 +160,6 @@ local function restore(state, returnToSpawn: boolean)
 		return
 	end
 	state.restored = true
-	if state.baitSelection then
-		state.baitSelection.Destroy()
-		state.baitSelection = nil
-	end
 	if state.fishingMusic then
 		Knit.GetController("MusicController"):SetFishingActive(false)
 	end
@@ -288,9 +254,10 @@ end
 
 local function startTransition(state, mode)
 	state.readyAt = math.huge
-	state.transition = { mode = mode, started = os.clock() }
+	state.transition = {
+		mode = mode, started = os.clock(), coverFrom = state.cover.BackgroundTransparency,
+	}
 	state.coverGui.Enabled = true
-	state.cover.BackgroundTransparency = 1
 end
 
 local function rollbackEntryPresentation(state)
@@ -311,7 +278,7 @@ local function rollbackEntryPresentation(state)
 	transition.revealedAt = os.clock()
 end
 
-local function showBaitSelection(state, now)
+local function startCastMeter(state, now)
 	if session == state and not state.transition and state.onReady then
 		local onReady = state.onReady
 		state.onReady = nil
@@ -328,8 +295,8 @@ local function updateTransition(state, now)
 	local timing = Config.Transition[transition.mode]
 	if not transition.revealedAt then
 		local alpha = math.clamp((now - transition.started) / timing.Cover, 0, 1)
-		state.cover.BackgroundTransparency = 1 - alpha
-		if alpha == 1 then
+		state.cover.BackgroundTransparency = transition.coverFrom * (1 - alpha)
+		if state.cover.BackgroundTransparency == 0 then
 			if transition.mode == "Entering" then
 				if state.prepare then
 					state.prepare()
@@ -353,7 +320,7 @@ local function updateTransition(state, now)
 			if state.restored then
 				finish(false, transition.mode == "Returning")
 			else
-				showBaitSelection(state, now)
+				startCastMeter(state, now)
 			end
 		end
 	end
@@ -365,58 +332,6 @@ end
 
 function FishingController:GetEventFishSnapshot()
 	return session and session.eventFish
-end
-
-function FishingController:GetOnboardingHint()
-	local state = session
-	if not state or not state.lesson then
-		return false
-	end
-	if state.transition then
-		return true
-	end
-	if state.lesson == "FinalCatch" and state.baitSelection then
-		local target = state.baitSelection.GetButton(state.guideBaitId)
-		if target then
-			local bait = BaitsData[state.guideBaitId]
-			return true, nil, target, "SELECT " .. string.upper(bait.DisplayName)
-		end
-	end
-	local seq = state.sequence
-	if not seq then
-		return true
-	end
-	local now = os.clock()
-	local phase = seq.phase
-	if phase == "Preparing" then
-		return true, "FinalCast"
-	elseif phase == "Caught" and seq:CanReturn(now) then
-		return true, "Continue"
-	elseif state.earlyUntil and now < state.earlyUntil then
-		return true, "Retry"
-	elseif phase == "Bite" and not seq.hookPending then
-		return true, "Hook", nil, nil, phase
-	elseif phase == "Nibbling" then
-		return true, "Waiting", nil, nil, phase
-	elseif phase == "Waiting" or phase == "Approaching" or phase == "Holding" then
-		return true, "Waiting"
-	end
-	return true
-end
-
-function FishingController:ReportOnboardingPrompt(hint, baitTarget)
-	if not session or not session.lesson then
-		return
-	end
-	if baitTarget then
-		Analytics.Report(session, "BaitPrompt")
-	elseif hint == "Cast" or hint == "FinalCast" then
-		Analytics.Report(session, "CastPrompt")
-	elseif hint == "Hook" then
-		Analytics.Report(session, "HookPrompt")
-	elseif hint == "Continue" then
-		Analytics.Report(session, "ContinuePrompt")
-	end
 end
 
 function FishingController:ReturnToSpawn()
@@ -440,13 +355,12 @@ local function startEntryPresentation(entry)
 	local templateRoot = template and template:FindFirstChild("HumanoidRootPart")
 	local templateHumanoid = template and template:FindFirstChildOfClass("Humanoid")
 	local playerGui = localPlayer:FindFirstChildOfClass("PlayerGui")
-	local baitGui = playerGui and playerGui:FindFirstChild("BaitSelectGui")
 	local fishingAnimations = ReplicatedStorage:FindFirstChild("Animation")
 	fishingAnimations = fishingAnimations and fishingAnimations:FindFirstChild("Fishing")
 	local animation = fishingAnimations and fishingAnimations:FindFirstChild("CastRod")
 	local specialCastAnimation = fishingAnimations and fishingAnimations:FindFirstChild("SpecialCastRod")
-	if not meter or not baitGui or not baitGui:IsA("ScreenGui") then
-		warnOnce("Fishing cast prompt or BaitSelectGui is missing")
+	if not meter then
+		warnOnce("Fishing cast prompt is missing")
 		return
 	end
 	if not (template and template:IsA("Model") and templateRoot and templateRoot:IsA("BasePart") and templateHumanoid) then
@@ -529,192 +443,77 @@ local function startEntryPresentation(entry)
 				end
 			end
 			state.fail = fail
-			local function chooseBait(baitId)
-				if session ~= state or state.transition or not state.token or state.choosing then
+			local function startMeter()
+				local baitData = BaitsData[entry.baitId]
+				local bait, baitModel = BaitInventory.GetAsset(entry.baitId)
+				if not bait or not baitData then
+					fail("Bait model unavailable")
 					return
 				end
-				if state.lesson == "FinalCatch" and baitId ~= "NONE" and baitId ~= state.guideBaitId then
-					NotificationClient.RedNotify(FishingOnboarding.GetBaitSelectionHint(BaitsData[state.guideBaitId]))
-					return
-				end
-				local picker = state.baitSelection
-				local baitData = BaitsData[baitId]
-				local bait, baitModel = FishingAssets.GetBait(if baitData then baitData.Model else nil)
-				if not bait then
-					if picker then
-						NotificationClient.RedNotify("Bait model unavailable")
-					else
-						fail("Bait model unavailable")
+				state.audio = FishingAudio.new(isSoundEnabled)
+				state.sequence = FishingCastSequence.new(rig, playerGui, meter, animation, baitModel or bait, {
+					specialCastAnimation = specialCastAnimation,
+					guide = state.lesson ~= nil
+						or FishingOnboarding.IsActiveStage(localPlayer:GetAttribute(FishingOnboarding.StageAttribute)),
+					guideCastDepth = if state.lesson == "FinalCatch" then entry.maxDepth else nil,
+					playBaitAppear = baitData ~= nil,
+					isSoundEnabled = isSoundEnabled,
+					audio = state.audio,
+					initialYaw = entry.initialYaw,
+					initialLuck = baitData.BaitPower + 1,
+					fixedCast = true,
+					depthCast = true,
+					castGroundY = groundY,
+					meterStartsAt = entry.meterStartsAt,
+					launchPosition = part.Position,
+					resolveFish = function(fishId)
+						local fish = FishesData[fishId]
+						return fish, fish and FishingAssets.GetFish(fish.Model)
+					end,
+					resolveCatch = function(kind, id)
+						local config = if kind == "Egg" then EggsData[id] else FishesData[id]
+						return config,
+							config and (if kind == "Egg"
+								then FishingAssets.GetEgg(config.Model)
+								else FishingAssets.GetFish(config.Model))
+					end,
+					requestRound = function(previousRound)
+						return state.service:NextRound(state.token, previousRound)
+					end,
+						hook = function(round, pressedAt)
+							return state.service:Hook(state.token, round, pressedAt)
+					end,
+					tapCatch = function(round, sequence)
+						return state.service:TapCatch(state.token, round, sequence)
+					end,
+					getHookResult = function(round)
+					return state.service:GetHookResult(state.token, round)
+				end,
+				cancel = function(emptyReelRound)
+						cancelServerSession(state, false, emptyReelRound)
+					end,
+					onFailure = fail,
+				})
+				table.insert(state.connections, state.service.CatchHooked:Connect(function(token, round, progress)
+					if session == state and token == state.token then
+						state.sequence:OnCatchHooked(round, progress)
 					end
-					return
-				end
-				state.choosing = true
-				if picker then
-					picker.SetBusy(true)
-				end
-				local quote = entry.baitQuotes and entry.baitQuotes[baitId]
-				local productId = if picker and quote and quote.credits == 0 and not state.awaitingReceiptUntil
-					then quote.productId else nil
-				local purchaseConnection
-				if productId then
-					purchaseConnection = MarketplaceService.PromptProductPurchaseFinished:Connect(
-						function(userId, finishedProductId, purchased)
-							if userId ~= localPlayer.UserId or finishedProductId ~= productId then
-								return
-							end
-							purchaseConnection:Disconnect()
-							if session ~= state or state.restored then
-								return
-							end
-							state.choosing = false
-							if purchased then
-								state.awaitingReceiptUntil = os.clock() + 15
-								chooseBait(baitId)
-							else
-								picker.SetBusy(false)
-							end
-						end
-					)
-					table.insert(state.connections, purchaseConnection)
-				end
-				state.service
-					:SelectBait(state.token, baitId, productId ~= nil)
-					:andThen(function(result)
-						if session ~= state or state.restored or result.prompted then
-							return
-						end
-						if purchaseConnection then
-							purchaseConnection:Disconnect()
-						end
-						if not result.ok then
-							if not picker then
-								fail(result.message)
-								return
-							end
-							if result.needsPurchase and state.awaitingReceiptUntil then
-								if os.clock() < state.awaitingReceiptUntil then
-									task.delay(0.5, function()
-										if session == state and not state.restored then
-											state.choosing = false
-											chooseBait(baitId)
-										end
-									end)
-									return
-								end
-								state.awaitingReceiptUntil = nil
-								result.message = "Purchase is processing. Select this bait again shortly."
-							end
-							state.choosing = false
-							picker.SetBusy(false)
-							NotificationClient.RedNotify(result.message)
-							return
-						end
-						if state.lesson and not result.lesson then
-							localPlayer:SetAttribute(FishingOnboarding.LessonActiveAttribute, false)
-						end
-						state.lesson = result.lesson
-						state.awaitingReceiptUntil = nil
-						if picker then
-							picker.Destroy()
-							state.baitSelection = nil
-						end
-						state.audio = FishingAudio.new(isSoundEnabled)
-						state.sequence = FishingCastSequence.new(rig, playerGui, meter, animation, baitModel or bait, {
-							specialCastAnimation = specialCastAnimation,
-							tutorial = state.lesson ~= nil,
-							onEarlyHook = function()
-								state.earlyUntil = os.clock() + 1.3
-								if state.lesson then
-									Analytics.Report(state, "EarlyHook")
-								end
-							end,
-							playBaitAppear = baitData ~= nil,
-							isSoundEnabled = isSoundEnabled,
-							audio = state.audio,
-							initialYaw = result.initialYaw,
-							initialLuck = result.luck,
-							fixedCast = true,
-							castGroundY = groundY,
-							meterStartsAt = result.meterStartsAt,
-							launchPosition = part.Position,
-							resolveFish = function(fishId)
-								local fish = FishesData[fishId]
-								return fish, fish and FishingAssets.GetFish(fish.Model)
-							end,
-							resolveCatch = function(kind, id)
-								local config = if kind == "Egg" then EggsData[id] else FishesData[id]
-								return config,
-									config and (if kind == "Egg"
-										then FishingAssets.GetEgg(config.Model)
-										else FishingAssets.GetFish(config.Model))
-							end,
-							requestRound = function(previousRound)
-								return state.service:NextRound(state.token, previousRound)
-							end,
-								hook = function(round, pressedAt)
-									return state.service:Hook(state.token, round, pressedAt)
-							end,
-							tapCatch = function(round, sequence)
-								return state.service:TapCatch(state.token, round, sequence)
-							end,
-							getHookResult = function(round)
-							return state.service:GetHookResult(state.token, round)
-						end,
-						cancel = function(emptyReelRound)
-								cancelServerSession(state, false, emptyReelRound)
-							end,
-							onFailure = fail,
-						})
-						table.insert(state.connections, state.service.CatchEscaped:Connect(function(token, round)
-							if session == state and token == state.token then
-								state.sequence:OnCatchEscaped(round, os.clock())
-							end
-						end))
-						ContextActionService:BindActionAtPriority(CONFIRM_BINDING, function(_, inputState, input)
-							if session ~= state or GameplayInputGate.IsUiBlockingWorld() or GuiService.SelectedObject then
-								return Enum.ContextActionResult.Pass
-							end
-							if inputState == Enum.UserInputState.Begin then
-								FishingController:HandleFishingInput(input, false, true)
-							end
-							return Enum.ContextActionResult.Sink
-						end, false, Enum.ContextActionPriority.High.Value + 120, Enum.KeyCode.ButtonA)
-					end)
-					:catch(function(purchaseError)
-						if session == state then
-							warnOnce(tostring(purchaseError))
-							if purchaseConnection then
-								if purchaseConnection.Connected then
-									purchaseConnection:Disconnect()
-									state.choosing = false
-									picker.SetBusy(false)
-									NotificationClient.RedNotify("Could not open the bait purchase.")
-								end
-								return
-							end
-							fail("Could not start fishing")
-						end
-					end)
+				end))
+				table.insert(state.connections, state.service.CatchEscaped:Connect(function(token, round)
+					if session == state and token == state.token then
+						state.sequence:OnCatchEscaped(round, os.clock())
+					end
+				end))
+				ContextActionService:BindActionAtPriority(CONFIRM_BINDING, function(_, inputState, input)
+					if session ~= state or GameplayInputGate.IsUiBlockingWorld() or GuiService.SelectedObject then
+						return Enum.ContextActionResult.Pass
+					end
+					if inputState == Enum.UserInputState.Begin then
+						FishingController:HandleFishingInput(input, false, true)
+					end
+					return Enum.ContextActionResult.Sink
+				end, false, Enum.ContextActionPriority.High.Value + 120, Enum.KeyCode.ButtonA)
 			end
-			local leaderstats = localPlayer:FindFirstChild("leaderstats")
-			local cash = leaderstats and leaderstats:FindFirstChild("💵Cash")
-			local function closeBaitSelection()
-				if not state.choosing then
-					FishingController:ReturnToSpawn()
-				end
-			end
-			state.baitSelection = FishingBaitSelect.Bind(
-				baitGui,
-				rodData,
-				BaitsData,
-				chooseBait,
-				closeBaitSelection,
-				entry.baitQuotes,
-				entry.lesson == "FinalCatch",
-				if cash and cash:IsA("NumberValue") then cash else nil,
-				if entry.lesson == "FinalCatch" then entry.guideBaitId else nil
-			)
-			local cashHome = bindBaitCash(state, playerGui, baitGui)
 			-- 真实角色留在进入处，演出角色独立居中，避免多人在中心发生物理挤压。
 			for _, player in ipairs(Players:GetPlayers()) do
 				hidePlayer(state, player)
@@ -731,12 +530,12 @@ local function startEntryPresentation(entry)
 				if
 					gui:IsA("ScreenGui")
 					and gui ~= meter.gui
+					and gui.Name ~= "CastMeterGui_new"
 					and gui.Name ~= "FishingSequenceGui"
 					and gui.Name ~= "FishingVignetteGui"
 					and gui.Name ~= "FishingOnboardingGui"
 					and gui.Name ~= "NotificationGui"
-					and gui ~= baitGui
-					and gui ~= cashHome
+					and not UiConfettiUtil.isOverlay(gui)
 					and gui ~= state.coverGui
 				then
 					hold(state, gui, "Enabled", false)
@@ -758,7 +557,7 @@ local function startEntryPresentation(entry)
 			end)
 			state.fishingMusic = true
 			Knit.GetController("MusicController"):SetFishingActive(true)
-			state.onReady = state.baitSelection.Show
+			state.onReady = startMeter
 		end
 		state.prepare = function()
 			local target = FishingRigUtil.GetSpotRootCFrame(part, templateRoot, templateHumanoid)
@@ -773,7 +572,7 @@ local function startEntryPresentation(entry)
 		end
 		state.confirm = function()
 			state.token, entry.token = entry.token, nil
-			state.lesson, state.guideBaitId, state.eventFish = entry.lesson, entry.guideBaitId, entry.eventFish
+			state.lesson, state.eventFish = entry.lesson, entry.eventFish
 			if state.lesson then
 				localPlayer:SetAttribute(FishingOnboarding.LessonActiveAttribute, true)
 			end
@@ -809,9 +608,12 @@ local function startEntryPresentation(entry)
 					"Fishing cast prompt or rig disappeared"
 				)
 				state.sequence:Update(now, dt)
+				if session == state and not state.transition then
+					local opacity = state.sequence:GetDeepCatchCoverOpacity(now)
+					state.cover.BackgroundTransparency = 1 - opacity
+					state.coverGui.Enabled = opacity > 0
+				end
 				if state.lesson then
-					meter.prompt.Visible = false
-					state.sequence.continueLabel.Visible = false
 					Analytics.ObserveSequence(state)
 				end
 				if not state.transition and state.sequence.phase == "Reeled" and state.sequence:CanReturn(now) then
@@ -936,9 +738,11 @@ local function updateEntry(entry, now: number)
 		if result.ok then
 			entry.token = result.token
 			entry.rodId = result.rodId
-			entry.baitQuotes = result.baitQuotes
+			entry.baitId = result.baitId
+			entry.initialYaw = result.initialYaw
+			entry.meterStartsAt = result.meterStartsAt
 			entry.lesson = result.lesson
-			entry.guideBaitId = result.guideBaitId
+			entry.maxDepth = result.maxDepth
 			entry.eventFish = result.eventFish
 		end
 		if entry.abandoned or not canKeepEntry(entry) then
@@ -1061,7 +865,7 @@ function FishingController:HandleFishingInput(input, processed, fromGamepad)
 				end
 				state.castPending = false
 				if result.ok then
-					sequence:Cast(result.castProgress, result.distance, result.luck, result.castRating)
+					sequence:Cast(result.castProgress, result.distance, result.luck, result.castRating, result)
 				else
 					state.fail(result.message)
 				end
@@ -1084,10 +888,6 @@ function FishingController:HandleFishingInput(input, processed, fromGamepad)
 end
 
 function FishingController:KnitStart()
-	local paidBait = PurchaseData[BaitConfig.PurchaseId]
-	if paidBait then
-		FishingBaitSelect.WarmProductPrice(paidBait.ProductId)
-	end
 	Knit.GetController("SettingsGuiController").ToggleSound:Connect(function()
 		FishingAudio.RefreshTails()
 		if session and not session.restored and session.sequence then

@@ -4,15 +4,15 @@ local Onboarding = {
 	FishAttribute = "FishingOnboardingFish",
 	RewardRodId = "Rod_102",
 	TrainingLevel = 3,
-	FinalCatchWeightCapLevel = 2,
+	Version = 2,
 }
 
 function Onboarding.IsActiveStage(stage)
 	return type(stage) == "string" and stage ~= "Complete"
 end
 
-function Onboarding.GetBaitSelectionHint(bait)
-	return "Select " .. (bait and bait.DisplayName or "the first bait") .. "."
+function Onboarding.IsUpgradedRod(rod, rewardRod)
+	return rod ~= nil and rewardRod ~= nil and rod.LayoutOrder >= rewardRod.LayoutOrder
 end
 
 function Onboarding.Publish(player, data)

@@ -17,6 +17,13 @@ end
 local Config = loadSource("src/ReplicatedStorage/Modules/PaidEggConfig.lua")
 local Delivery = loadSource("src/ReplicatedStorage/Modules/PaidEggDelivery.lua")
 local Training = loadSource("src/ReplicatedStorage/Modules/TrainingProgress.lua")
+local FishingRoll = loadSource("src/ReplicatedStorage/Modules/FishingRoll.lua", {
+	script = { Parent = {
+		FishingConfig = loadSource("src/ReplicatedStorage/Modules/FishingConfig.lua"),
+		PetFeatureConfig = { Enabled = false },
+	} },
+	require = function(value) return value end,
+})
 local purchases = loadSource("src/ReplicatedFirst/Data/PurchaseData.lua")
 local fishes = loadSource("src/ReplicatedFirst/Data/FishesData.lua")
 
@@ -25,7 +32,7 @@ local preview = Delivery.Result(sampleOrder, { seen = true })
 assert(not preview.NewFish[1] and preview.NewFish[2] and not preview.NewFish[3], "Mark only the first new species for the recipient")
 
 local samples = { 0, 0.55, 0.85, 0.95, 0.995, 0.999999 }
-local expected = { "Fish_001", "Fish_002", "Fish_003", "Fish_004", "Fish_005", "Fish_005" }
+local expected = { "Fish_R_001", "Fish_R_002", "Fish_R_003", "Fish_R_004", "Fish_R_005", "Fish_R_005" }
 for i, sample in ipairs(samples) do
 	local index = 0
 	local reward = Config.Roll(1, 100, fishes, {
@@ -132,7 +139,7 @@ local data = { Items = {} }
 local order =
 	{ OrderId = "order", PurchaseId = "Egg_R_1x10", BuyerUserId = 1, SenderName = "Buyer", CreatedAt = 1, Rewards = {} }
 for i = 1, 10 do
-	order.Rewards[i] = { ItemId = "Fish_001", InstanceId = "fish:" .. i }
+	order.Rewards[i] = { ItemId = "Fish_R_001", InstanceId = "fish:" .. i }
 end
 assert(not Delivery.Apply(data, order, function()
 	return false, "Backpack unavailable"
@@ -215,14 +222,7 @@ local function signal()
 	}
 end
 local purchaseService = { _PlayerGifted = {} }
-local services = {
-	PurchaseService = purchaseService,
-	TrainingService = {
-		GetMaxCatchWeight = function(_, target)
-			return target.Maximum
-		end,
-	},
-}
+local services = { PurchaseService = purchaseService }
 local knit = {
 	CreateSignal = signal,
 	CreateService = function(value)
@@ -233,7 +233,7 @@ local knit = {
 		return assert(services[name], name)
 	end,
 }
-local modules = { PaidEggConfig = Config, PaidEggDelivery = Delivery, TrainingProgress = Training }
+local modules = { PaidEggConfig = Config, PaidEggDelivery = Delivery, TrainingProgress = Training, FishingRoll = FishingRoll }
 local updates = 0
 local reenter
 local store = {}
@@ -313,6 +313,7 @@ checkoutFixture.PlaceId = 84106335829275
 checkoutFixture.StudioPaidEggOverride = false
 checkout = checkoutFixture.Load()
 dependencies.PurchaseCheckout = checkout
+local rewardSamples = {}
 local service = loadSource("src/ServerScriptService/Services/PaidEggService.lua", {
 	game = {
 		GetService = function(_, name)
@@ -328,7 +329,7 @@ local service = loadSource("src/ServerScriptService/Services/PaidEggService.lua"
 		new = function()
 			return {
 				NextNumber = function()
-					return 0
+						return table.remove(rewardSamples, 1) or 0.5
 				end,
 			}
 		end,
@@ -367,8 +368,8 @@ delayed[#delayed]()
 assert(buyerProfile.Data.PaidEgg.Intent == reopenedIntent, "Stale callbacks cannot clear a reopened prompt")
 service:CancelPrompt(buyer, purchases.Egg_R_1.ProductId, false)
 buyer.Maximum += 1
-assert(service:Prompt(buyer, "Egg_R_1") and saves > savedBeforeCancel
-	and buyerProfile.Data.PaidEgg.Intent.MaxWeight == buyer.Maximum, "Changed reward snapshot must be saved")
+assert(service:Prompt(buyer, "Egg_R_1") and saves == savedBeforeCancel
+	and buyerProfile.Data.PaidEgg.Intent == reopenedIntent, "Training changes do not invalidate a new order")
 service:CancelPrompt(buyer, eggProduct, false)
 purchaseService._PlayerGifted[1] = 2
 local previousSaves = saves
@@ -381,7 +382,7 @@ assert(not buyerProfile.Data.PaidEgg.Intent)
 purchaseService._PlayerGifted[1] = 2
 assert(service:Prompt(buyer, "Egg_R_1x3"))
 local frozen = copy(buyerProfile.Data.PaidEgg.Intent)
-assert(frozen.RecipientUserId == 2 and frozen.MaxWeight == 100 and not frozen.Rewards)
+assert(frozen.Version == 2 and frozen.RecipientUserId == 2 and frozen.MaxWeight == nil and not frozen.Rewards)
 assert(not service:Prompt(buyer, "Egg_R_1"), "Only one unsettled paid-egg prompt per buyer")
 service:CancelPrompt(buyer, purchases.Egg_R_1x3.ProductId, true)
 assert(buyerProfile.Data.PaidEgg.Intent, "Prompt-finished cannot grant or consume an order")
@@ -391,9 +392,13 @@ friend.Maximum, purchaseService._PlayerGifted[1], byId[2], friend.Parent = 1000,
 local receipt =
 	{ PlayerId = 1, PurchaseId = "receipt-1", ProductId = purchases.Egg_R_1x3.ProductId, CurrencySpent = 199 }
 queueSucceeds = false
+rewardSamples = { 0, 0, 0.1, 0.9, 0, 0, 0.9, 0, 0, 0.9 }
 assert(not service:ProcessReceipt(receipt))
 assert(ledger["1:receipt-1"] and buyerProfile.Data.PaidEgg.Intent)
 local reserved = copy(ledger["1:receipt-1"].Rewards)
+assert(#rewardSamples == 0, "Every new reward rolls its own weight")
+local baseWeight = frozen.FishData.Fish_R_001.DefaultWeight
+assert(reserved[1].Weight == baseWeight * 3.375 and reserved[2].Weight == baseWeight)
 queueSucceeds = true
 reenter = function()
 	assert(not service:ProcessReceipt(receipt), "Concurrent receipt must not enter twice")
@@ -405,8 +410,8 @@ local sent = mailbox[2]["1:receipt-1"]
 assert(sent.RecipientUserId == 2 and #sent.Rewards == 3 and #jobs == 0, "Offline recipient remains the owner")
 for i, reward in ipairs(sent.Rewards) do
 	assert(
-		reward.Weight == reserved[i].Weight
-			and reward.Weight == Training.CalculateFishWeight(fishes[reward.ItemId].DefaultWeight, 100)
+		reward.Weight == reserved[i].Weight,
+		"Receipt replay uses the originally rolled weight"
 	)
 	assert(reward.InstanceId == reserved[i].InstanceId)
 end
@@ -442,7 +447,7 @@ assert(service:Prompt(buyer, "Egg_R_1x3") and saves == beforeDedicated)
 assert(not buyerProfile.Data.PaidEgg.Intent)
 assert(not service:ProcessReceipt(staleEgg), "A known unmatched receipt cannot claim a later checkout")
 local dedicated = checkoutFixture.Records["Egg:1"]
-assert(dedicated.Snapshot.RecipientUserId == 2 and dedicated.Snapshot.MaxWeight == 1000)
+assert(dedicated.Snapshot.Version == 2 and dedicated.Snapshot.RecipientUserId == 2 and dedicated.Snapshot.MaxWeight == nil)
 service:CancelPrompt(buyer, receipt.ProductId, true)
 purchaseService._PlayerGifted[1] = nil
 friend.Maximum = 1500
@@ -451,7 +456,7 @@ assert(not service:ProcessReceipt(dedicatedReceipt) and checkoutFixture.Records[
 saveSucceeds = true
 assert(service:ProcessReceipt(dedicatedReceipt) and service:ProcessReceipt(dedicatedReceipt))
 local dedicatedDelivery = mailbox[2]["1:dedicated-egg"]
-assert(dedicatedDelivery and dedicatedDelivery.MaxWeight == 1000 and buyerProfile.Data.RobuxSpent == 398)
+assert(dedicatedDelivery and dedicatedDelivery.Version == 2 and buyerProfile.Data.RobuxSpent == 398)
 assert(checkoutFixture.Records["Egg:1"].Status == "Complete")
 
 -- Compare the legacy profile wait to the default production checkout for all three egg sizes.
@@ -489,6 +494,22 @@ for _, sku in Config.PurchaseOrder do
 	service:CancelPrompt(buyer, row.ProductId, false)
 end
 playerData.SavePaidEggProfile = savePaidEggProfile
+
+local legacyBuyer, legacyProfile = makePlayer(4)
+local legacyIntent = copy(frozen)
+legacyIntent.Version, legacyIntent.MaxWeight = 1, 10_000
+Delivery.Ensure(legacyProfile.Data).Intent = legacyIntent
+assert(service:ProcessReceipt({
+	PlayerId = legacyBuyer.UserId,
+	PurchaseId = "before-weight-change",
+	ProductId = legacyIntent.ProductId,
+}))
+local legacyOrder = mailbox[2]["4:before-weight-change"]
+assert(legacyOrder.Version == 1 and legacyOrder.MaxWeight == legacyIntent.MaxWeight)
+for _, reward in ipairs(legacyOrder.Rewards) do
+	local base = legacyIntent.FishData[reward.ItemId].DefaultWeight
+	assert(reward.Weight == Training.CalculateFishWeight(base, legacyIntent.MaxWeight))
+end
 
 -- Policy reads fail closed; transfer checks both sides and cached entries expire.
 local policyRows, clock = {}, 0

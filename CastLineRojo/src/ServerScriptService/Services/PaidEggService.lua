@@ -7,6 +7,7 @@ local MarketplaceService = game:GetService("MarketplaceService")
 local Knit = require(ReplicatedStorage.Packages.Knit)
 local Config = require(ReplicatedStorage.Modules.PaidEggConfig)
 local Delivery = require(ReplicatedStorage.Modules.PaidEggDelivery)
+local FishingRoll = require(ReplicatedStorage.Modules.FishingRoll)
 local TrainingProgress = require(ReplicatedStorage.Modules.TrainingProgress)
 local PurchaseData = require(ReplicatedFirst.Data.PurchaseData)
 local FishesData = require(ReplicatedFirst.Data.FishesData)
@@ -60,8 +61,8 @@ function Service:GetAvailability(player)
 	return { Allowed = allowed, Message = message, Retryable = retryable }
 end
 
-local function matchesSnapshot(intent, maxWeight)
-	if intent.Version ~= Config.Version or intent.MaxWeight ~= maxWeight
+local function matchesSnapshot(intent)
+	if intent.Version ~= Config.Version
 		or #intent.Pool.Fish ~= #Config.Fish or #intent.Pool.Mutations ~= #Config.Mutations
 	then
 		return false
@@ -125,11 +126,10 @@ function Service:_prompt(player, purchaseId, forSelf)
 		canceled = canceledPrompts[player]
 		intent = state.Intent
 	end
-	local maxWeight = Knit.GetService("TrainingService"):GetMaxCatchWeight(recipient)
 	local function matches(previous)
 		return previous.PurchaseId == purchaseId and previous.ProductId == row.ProductId
 			and previous.RecipientUserId == recipient.UserId and previous.Quantity == quantity
-			and previous.Price == row.Price and matchesSnapshot(previous, maxWeight)
+			and previous.Price == row.Price and matchesSnapshot(previous)
 	end
 	local function snapshotIntent()
 		local snapshot = { Fish = {}, Mutations = {} }
@@ -148,7 +148,6 @@ function Service:_prompt(player, purchaseId, forSelf)
 			RecipientUserId = recipient.UserId,
 			Quantity = quantity,
 			Price = row.Price,
-			MaxWeight = maxWeight,
 			Version = Config.Version,
 			Pool = snapshot,
 			FishData = fishData,
@@ -176,7 +175,7 @@ function Service:_prompt(player, purchaseId, forSelf)
 	if PlayerDataService:GetProfile(player) ~= profile or player.Parent ~= Players or state.Intent ~= intent then
 		return false
 	end
-	-- The target and training snapshot are immutable after this point, including when the shop closes.
+	-- The target and reward snapshot are immutable after this point, including when the shop closes.
 	promptPrepared()
 	openPrompts[player] = intent
 	MarketplaceService:PromptProductPurchase(player, row.ProductId)
@@ -274,12 +273,22 @@ function Service:_processReceipt(player, receipt)
 			Persistence.Request(profile)
 			return false, "Receipt has no durable matching purchase intent"
 		end
+		local calculateWeight
+		if intent.Version == 1 then
+			calculateWeight = TrainingProgress.CalculateFishWeight
+		elseif intent.Version == 2 then
+			calculateWeight = function(defaultWeight)
+				return FishingRoll.RollWeight(defaultWeight, math.huge, random)
+			end
+		else
+			return false, "Paid egg order has an unsupported reward version"
+		end
 		local rewards = Config.Roll(
 			intent.Quantity,
 			intent.MaxWeight,
 			intent.FishData,
 			random,
-			TrainingProgress.CalculateFishWeight,
+			calculateWeight,
 			intent.Pool
 		)
 		for index, reward in ipairs(rewards) do
@@ -401,7 +410,13 @@ function Service:_stage(player, updateId, order)
 		return
 	end
 	-- The caller has either persisted the mailbox write or observed its locked update.
-	entry = { Order = order, Result = Delivery.Result(order, profile.Data.IndexDiscoveryLog or {}), Updates = {} }
+	local normalized = table.clone(order)
+	normalized.Rewards = {}
+	for index, reward in ipairs(order.Rewards) do
+		normalized.Rewards[index] = table.clone(reward)
+		normalized.Rewards[index].ItemId = Config.ResolveRewardId(reward.ItemId)
+	end
+	entry = { Order = normalized, Result = Delivery.Result(normalized, profile.Data.IndexDiscoveryLog or {}), Updates = {} }
 	if updateId then
 		entry.Updates[updateId] = true
 	end

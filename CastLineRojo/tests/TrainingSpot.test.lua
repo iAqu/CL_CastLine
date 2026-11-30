@@ -48,7 +48,12 @@ local spawn = {
 		return true
 	end,
 }
-local ground = { Position = vector(20, 0, 0) }
+local ground = {
+	Position = vector(20, 0, 0),
+	IsA = function()
+		return false
+	end,
+}
 local plot = {
 	TrainingAnchor = anchor,
 	Ground = ground,
@@ -128,7 +133,36 @@ local Spot = setfenv(chunk, env)()
 assert(Spot.Contains(anchor, root, humanoid), "Rotated thin marker checks feet")
 local start = Spot.SpawnCFrame(plot, character)
 assert(start.Position.Y == 3.1, "Training spawn keeps its foot clearance")
+assert((start.Position - vector(0, 3.1, 0)).Magnitude < 1e-9, "Unavailable Ground edge keeps the original stance")
 assert(math.abs(Spot.MarkerCFrame(plot).Position.Y - 0.075) < 1e-9, "Idle model rests on marker surface")
+
+local edgePlot = table.clone(plot)
+local edgeNormal = vector(0.8, 0, 0.6)
+local edgeTangent = vector(0.6, 0, -0.8)
+local groundCenter = edgeNormal * 20 + edgeTangent * 5
+edgePlot.Ground = {
+	Position = groundCenter,
+	Size = vector(30, 1, 28),
+	IsA = function(_, class)
+		return class == "BasePart"
+	end,
+	CFrame = {
+		RightVector = edgeTangent,
+		LookVector = -edgeNormal,
+		PointToObjectSpace = function(_, position)
+			local delta = position - groundCenter
+			return vector(
+				delta.X * edgeTangent.X + delta.Z * edgeTangent.Z,
+				delta.Y,
+				delta.X * edgeNormal.X + delta.Z * edgeNormal.Z
+			)
+		end,
+	},
+}
+local edgeSpawn = Spot.SpawnCFrame(edgePlot, character)
+assert((edgeSpawn.Position - (start.Position - edgeNormal)).Magnitude < 1e-9, "Training stance moves one stud away from the rotated Ground edge")
+assert((edgeSpawn.LookVector - start.LookVector).Magnitude < 1e-9, "The shifted stance keeps the original training facing")
+assert(Spot.Contains(anchor, { Position = edgeSpawn.Position }, humanoid), "The shifted stance remains in the original trigger")
 
 local function assertFacing(testPlot, expected)
 	local spawnFrame = Spot.SpawnCFrame(testPlot, character)

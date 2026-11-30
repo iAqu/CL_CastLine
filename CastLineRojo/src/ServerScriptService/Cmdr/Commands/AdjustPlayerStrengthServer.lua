@@ -1,18 +1,13 @@
 local ServerScriptService = game:GetService("ServerScriptService")
 
-local PlayerDataService = require(ServerScriptService.Services.PlayerDataService)
+local TrainingService = require(ServerScriptService.Services.TrainingService)
 
 return function (context, player: Player?, amount: number)
-    local newPlayer = if player then player else context.Executor
-    
-    local profile = PlayerDataService:GetProfile(player)
-    if not profile then 
-        return "No Profile found for player"
+    local strength, message = TrainingService:SetStrength(player or context.Executor, amount)
+    if not strength then
+        return message
     end
-    
-    -- PlayerDataService:AdjustStrength(newPlayer, amount)
-    PlayerDataService:AdjustStrength(newPlayer, amount - profile.Data.Strength)
 
-    return "Adjusted!"
+    return `Power set to {strength}.`
 end
 

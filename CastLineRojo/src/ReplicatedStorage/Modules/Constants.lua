@@ -271,6 +271,7 @@ Constants.SoundRes = {
     GUI_BUTTON_CLICK = Sound.Gui.Gui_Button_Click,
     GUI_HATCH_OPEN = Sound.Gui.Gui_Fuse_Success,
     GUI_HATCH_CHEER = Sound.Gui.Gui_Fuse_Success,
+    GUI_PURCHASE_SUCCESS = Sound.Character.RobuxPurchase,
     GUI_FUSE_WHEEL = Sound.Gui.Gui_Fuse_Wheel,
     GUI_FUSE_SUCCESS = Sound.Gui.Gui_Fuse_Success,
 }

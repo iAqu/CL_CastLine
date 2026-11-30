@@ -1,9 +1,12 @@
 local Players = game:GetService("Players")
+local ReplicatedFirst = game:GetService("ReplicatedFirst")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
 local Knit = require(ReplicatedStorage.Packages.Knit)
 local FishInventoryData = require(ReplicatedStorage.Modules.FishInventoryData)
+local FishingDepth = require(ReplicatedStorage.Modules.FishingDepth)
+local ZonesData = require(ReplicatedFirst:WaitForChild("Data"):WaitForChild("ZonesData"))
 local ButtonAnimation = require(ReplicatedStorage.Modules.ButtonAnimation)
 local GuiAnimation = require(ReplicatedStorage.Modules.GuiAnimation)
 local GuiUtil = require(ReplicatedStorage.Modules.GuiUtil)
@@ -13,12 +16,13 @@ local RarityPresentation = require(ReplicatedStorage.Modules.RarityPresentation)
 local NotificationClient = require(ReplicatedStorage.Modules.NotificationClient)
 
 local playerGui = Players.LocalPlayer:WaitForChild("PlayerGui")
-local indexGui = playerGui:WaitForChild("IndexGui_New")
+local indexGui = playerGui:WaitForChild("IndexGui")
 local rootFrame = indexGui:WaitForChild("Frame")
 local mainFrame = rootFrame:WaitForChild("MainFrame")
 local itemsFrame = mainFrame:WaitForChild("PetsFrame")
-local template = itemsFrame:WaitForChild("PetTemplate")
-local templateStroke = template.PetButton.BackgroundFrame:WaitForChild("UIStroke") :: UIStroke
+local areaTemplate = itemsFrame:WaitForChild("AreaTemplate") :: Frame
+local cardTemplate = areaTemplate.PetsFrame:WaitForChild("PetTemplate") :: Frame
+local templateStroke = cardTemplate.PetButton.BackgroundFrame:WaitForChild("UIStroke") :: UIStroke
 local defaultStrokeColor = templateStroke.Color
 local defaultStrokeThickness = templateStroke.Thickness
 local detailFrame = mainFrame:WaitForChild("DetailFrame")
@@ -27,18 +31,18 @@ local claimButton = detailFrame:WaitForChild("ClaimButton") :: TextButton
 local claimBackground = claimButton:WaitForChild("BG")
 local claimableGradient = claimBackground:WaitForChild("ClaimableGradient") :: UIGradient
 local disabledGradient = claimBackground:WaitForChild("DisabledGradient") :: UIGradient
-local progressFrame = mainFrame:WaitForChild("ProgressFrame")
-local progressBar = progressFrame:WaitForChild("ProgressBar") :: GuiObject
-local progressBarHeight = progressBar.Size.Y
-local progressLabel = progressFrame:WaitForChild("ProgressLabel") :: TextLabel
+local progressFrame = mainFrame:WaitForChild("ProgressFrame") :: Frame
 
 type CollectionProgress = { CollectedCount: number, TotalCount: number }
+type AreaDefinition = { Id: string, Name: string, Icon: string?, IsZone: boolean, ItemIds: { string } }
+type AreaEntry = { Definition: AreaDefinition, ProgressFrame: Frame }
 
 local discoveryLog: { [string]: boolean } = {}
 local rewardClaimLog: { [string]: boolean } = {}
 local pendingClaims: { [string]: boolean } = {}
 local missingIcons: { [string]: boolean } = {}
 local entries: { [string]: Frame } = {}
+local areasByItemId: { [string]: AreaEntry } = {}
 local collectionProgress: CollectionProgress? = nil
 local selectedItemId: string? = nil
 local stateReady = false
@@ -60,7 +64,48 @@ local function getOrderedItemIds(): { string }
 	return itemIds
 end
 
-local ORDERED_ITEM_IDS = getOrderedItemIds()
+local function getAreas(): ({ AreaDefinition }, { string })
+	local areas: { AreaDefinition } = {}
+	local byId: { [string]: AreaDefinition } = {}
+	for _, zone in ipairs(FishingDepth.Sort(ZonesData)) do
+		local area: AreaDefinition = {
+			Id = zone.ZoneId,
+			Name = zone.DisplayName,
+			Icon = zone.Icon,
+			IsZone = true,
+			ItemIds = {},
+		}
+		table.insert(areas, area)
+		byId[area.Id] = area
+	end
+
+	local specialByRarity: { [string]: AreaDefinition } = {}
+	for _, rarity in ipairs({ "Exclusive", "Event" }) do
+		local area: AreaDefinition = { Id = rarity, Name = rarity, IsZone = false, ItemIds = {} }
+		table.insert(areas, area)
+		specialByRarity[rarity] = area
+	end
+
+	for _, itemId in ipairs(getOrderedItemIds()) do
+		local item = FishInventoryData[itemId]
+		local area = byId[item.Zone] or specialByRarity[RarityConfig.Normalize(item.Rarity)]
+		if area then
+			table.insert(area.ItemIds, itemId)
+		else
+			warn("IndexGuiController: fish has no index area", itemId, item.Zone)
+		end
+	end
+
+	local itemIds = {}
+	for _, area in ipairs(areas) do
+		for _, itemId in ipairs(area.ItemIds) do
+			table.insert(itemIds, itemId)
+		end
+	end
+	return areas, itemIds
+end
+
+local AREA_DEFINITIONS, ORDERED_ITEM_IDS = getAreas()
 
 local function scrollSelectedIntoView()
 	local entry = selectedItemId and entries[selectedItemId]
@@ -124,14 +169,31 @@ local function setIcon(icon: ImageLabel, itemId: string)
 	end
 end
 
+local function setProgress(frame: Frame, collected: number, total: number, prefix: string)
+	local progressBar = frame.ProgressBar
+	local progressBarHeight = progressBar.Size.Y
+	frame.ProgressLabel.Text = prefix .. ("%d / %d "):format(collected, total)
+	local ratio = if total > 0 then math.clamp(collected / total, 0, 1) else 0
+	progressBar.Size = UDim2.new(ratio, 0, progressBarHeight.Scale, progressBarHeight.Offset)
+	progressBar.Visible = ratio > 0
+end
+
 local function updateProgressUi()
 	local progress = collectionProgress
-	if not progress then
-		return
+	if progress then
+		setProgress(progressFrame, progress.CollectedCount, progress.TotalCount, "Unlocked: ")
 	end
-	progressLabel.Text = ("Unlocked: %d / %d "):format(progress.CollectedCount, progress.TotalCount)
-	local ratio = if progress.TotalCount > 0 then math.clamp(progress.CollectedCount / progress.TotalCount, 0, 1) else 0
-	progressBar.Size = UDim2.new(ratio, 0, progressBarHeight.Scale, progressBarHeight.Offset)
+end
+
+local function updateAreaProgress(area: AreaEntry)
+	local collected = 0
+	local itemIds = area.Definition.ItemIds
+	for _, itemId in ipairs(itemIds) do
+		if discoveryLog[itemId] then
+			collected += 1
+		end
+	end
+	setProgress(area.ProgressFrame, collected, #itemIds, "")
 end
 
 local function updateEntry(itemId: string)
@@ -227,9 +289,65 @@ local function claimReward()
 	end)
 end
 
-local function createEntries()
-	for rank, itemId in ipairs(ORDERED_ITEM_IDS) do
-		local entry = template:Clone()
+local function scaleVertical(value: UDim2, factor: number, extra: number?): UDim2
+	return UDim2.new(value.X.Scale, value.X.Offset, (value.Y.Scale + (extra or 0)) * factor, value.Y.Offset)
+end
+
+local function fitAreaRows(frame: Frame, itemCount: number)
+	local grid = frame.PetsFrame
+	local layout = grid.UIGridLayout
+	local padding = grid.UIPadding
+	local rows = math.max(1, math.ceil(itemCount / layout.FillDirectionMaxCells))
+	if rows == 2 then
+		return
+	end
+	-- The authored section fits two rows. Resize around that baseline, preserving
+	-- the screen-relative card size, row gaps and progress bar height.
+	local gridHeight = grid.Size.Y.Scale
+	local paddedHeight = gridHeight * (1 - padding.PaddingTop.Scale - padding.PaddingBottom.Scale)
+	local extraHeight = (rows - 2) * paddedHeight * (layout.CellSize.Y.Scale + layout.CellPadding.Y.Scale)
+	local areaScale = 1 + extraHeight
+	local gridScale = (gridHeight + extraHeight) / gridHeight
+	local contentScale = (paddedHeight + extraHeight) / paddedHeight
+
+	frame.Size = scaleVertical(frame.Size, areaScale)
+	grid.Size = scaleVertical(grid.Size, gridScale / areaScale)
+	grid.Position = scaleVertical(grid.Position, 1 / areaScale)
+	padding.PaddingTop = UDim.new(padding.PaddingTop.Scale / gridScale, padding.PaddingTop.Offset)
+	padding.PaddingBottom = UDim.new(padding.PaddingBottom.Scale / gridScale, padding.PaddingBottom.Offset)
+	layout.CellSize = scaleVertical(layout.CellSize, 1 / contentScale)
+	layout.CellPadding = scaleVertical(layout.CellPadding, 1 / contentScale)
+
+	local tile = frame.imageFrame
+	local tileHeight = tile.Size.Y.Scale
+	local titleScale = tileHeight / (tileHeight + extraHeight)
+	tile.Position = scaleVertical(tile.Position, 1 / areaScale)
+	tile.Size = scaleVertical(tile.Size, 1 / areaScale, extraHeight)
+	tile.TextLabel.Size = scaleVertical(tile.TextLabel.Size, titleScale)
+	tile.TextLabel.Position = scaleVertical(tile.TextLabel.Position, titleScale)
+
+	local progress = frame.ProgressFrame
+	progress.Size = scaleVertical(progress.Size, 1 / areaScale)
+	progress.Position = scaleVertical(progress.Position, 1 / areaScale, extraHeight)
+end
+
+local function createArea(definition: AreaDefinition, order: number)
+	local frame = areaTemplate:Clone()
+	frame.Name = "IndexArea_" .. definition.Id
+	frame.LayoutOrder = order
+	frame.Visible = true
+	frame.imageFrame.TextLabel.Text = definition.Name
+	local icon = frame.imageFrame.ImageLabel
+	icon.Image = definition.Icon or ""
+	icon.Visible = icon.Image ~= ""
+	if definition.IsZone and not icon.Visible then
+		warn("IndexGuiController: missing zone icon", definition.Id)
+	end
+
+	local area: AreaEntry = { Definition = definition, ProgressFrame = frame.ProgressFrame }
+	local grid = frame.PetsFrame
+	for rank, itemId in ipairs(definition.ItemIds) do
+		local entry = cardTemplate:Clone()
 		entry.Name = "IndexItem_" .. itemId
 		-- Sequential ranks also make equal LayoutOrder values deterministic in UIGridLayout.
 		entry.LayoutOrder = rank
@@ -237,23 +355,29 @@ local function createEntries()
 		entry.PetButton.Selectable = true
 		GuiUtil.SetRarityGradient(entry.PetButton.BackgroundFrame, FishInventoryData[itemId].Rarity)
 		ButtonAnimation.SetUp(entry.PetButton, 1.1)
-		entry.Parent = itemsFrame
+		entry.Parent = grid
 		entries[itemId] = entry
+		areasByItemId[itemId] = area
 		entry.PetButton.Activated:Connect(function()
 			selectItem(itemId)
 		end)
 		updateEntry(itemId)
 	end
+	fitAreaRows(frame, #definition.ItemIds)
+	updateAreaProgress(area)
+	frame.Parent = itemsFrame
 end
 
 function IndexGuiController:KnitStart()
-	local oldGui = playerGui:FindFirstChild("IndexGui")
-	if oldGui then
+	local oldGui = playerGui:FindFirstChild("IndexGui_New")
+	if oldGui and oldGui:IsA("ScreenGui") then
 		oldGui.Enabled = false
 	end
-	template.Visible = false
-	template.PetButton.Selectable = false
+	areaTemplate.Visible = false
+	cardTemplate.Visible = false
+	cardTemplate.PetButton.Selectable = false
 	detailFrame.Visible = false
+	progressFrame.Visible = false
 	updateHomeNotification()
 	GuiAnimation.Setup(indexGui)
 	indexGui.Enabled = false
@@ -278,10 +402,16 @@ function IndexGuiController:KnitStart()
 	indexService.IndexDiscovered:Connect(function(itemId: string, progress: CollectionProgress)
 		if FishInventoryData[itemId] then
 			discoveryLog[itemId] = true
-			collectionProgress = progress
+			if not collectionProgress or progress.CollectedCount >= collectionProgress.CollectedCount then
+				collectionProgress = progress
+			end
 			updateEntry(itemId)
 			updateDetail()
 			updateProgressUi()
+			local area = areasByItemId[itemId]
+			if area then
+				updateAreaProgress(area)
+			end
 			updateHomeNotification()
 		end
 	end)
@@ -313,7 +443,9 @@ function IndexGuiController:KnitStart()
 		if not collectionProgress or state.CollectionProgress.CollectedCount >= collectionProgress.CollectedCount then
 			collectionProgress = state.CollectionProgress
 		end
-		createEntries()
+		for order, definition in ipairs(AREA_DEFINITIONS) do
+			createArea(definition, order)
+		end
 		stateReady = true
 		selectDefaultItem()
 		hasOpened = indexGui.Enabled
@@ -321,6 +453,7 @@ function IndexGuiController:KnitStart()
 			scheduleSelectedScroll()
 		end
 		updateProgressUi()
+		progressFrame.Visible = true
 		updateHomeNotification()
 	end):catch(function(err)
 		warn("IndexGuiController: failed to get index state", err)

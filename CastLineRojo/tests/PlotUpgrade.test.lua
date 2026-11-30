@@ -11,6 +11,7 @@ local function loadSource(path, env)
 end
 local placements = loadSource("src/ReplicatedStorage/Modules/PlotPlacementUtil.lua", helper.environment)
 for level = 0, 10 do
+	assert(upgrades.Get(level).PlotLevelId == string.format("PlotLevel_%d", level))
 	assert(upgrades.Get(level).Capacity == 10 + level)
 	assert(placements.GetCapacity({ PlotUpgradeLevel = level }) == upgrades.Get(level).Capacity)
 end
@@ -22,11 +23,13 @@ assert(upgrades.NormalizeLevel(999) == 10 and upgrades.GetNext(10) == nil)
 local source = read("src/ServerScriptService/Services/PlayerDataService.lua")
 local first = assert(source:find("local function migratePlotHome", 1, true))
 local last = assert(source:find("function PlayerDataService:GetProfile", first, true))
+local currentFishId = "Fish_103"
 local migrate = assert(load(
 	source:sub(first, last - 1) .. "\nreturn migratePlotHome",
 	"migration",
 	"t",
 	setmetatable({
+		ReplicatedFirst = { Data = { FishesData = { [currentFishId] = {} } } },
 		ReplicatedStorage = { Modules = { PlotUpgradeData = upgrades } },
 		PlotPlacementUtil = placements,
 		require = function(value)
@@ -34,15 +37,27 @@ local migrate = assert(load(
 		end,
 	}, { __index = getfenv() })
 ))()
-local saved =
-	{ PlotUpgradeLevel = 5, Items = { a = {}, b = {} }, PlotPlacements = { ["11"] = "a", ["20"] = "b", ["21"] = "a" } }
+local retired = { ItemId = "Fish_109", Weight = 2 }
+local savedItems = { a = { ItemId = currentFishId }, b = { ItemId = currentFishId }, retired = retired }
+local saved = {
+	PlotUpgradeLevel = 5,
+	Items = savedItems,
+	PlotPlacements = { ["1"] = "retired", ["11"] = "a", [12] = "missing", ["20"] = "b", ["21"] = "a" },
+}
 migrate(saved)
-assert(saved.PlotPlacements[11] == "a" and saved.PlotPlacements[1] == "b")
-assert(saved.PlotPlacements[20] == nil and saved.PlotPlacements[21] == nil)
+assert(saved.PlotPlacements[11] == "a", "A reused fish ID in the current catalog keeps its slot")
+assert(saved.PlotPlacements[1] == "b", "A valid high-slot fish can move into a retired fish's slot")
+assert(saved.PlotPlacements[12] == nil and saved.PlotPlacements[20] == nil and saved.PlotPlacements[21] == nil,
+	"Missing, out-of-range and duplicate entries leave empty slots")
+assert(saved.Items == savedItems and saved.Items.retired == retired and retired.ItemId == "Fish_109",
+	"The retired fish record stays in inventory")
+migrate(saved)
+assert(saved.PlotPlacements[11] == "a" and saved.PlotPlacements[1] == "b" and saved.PlotPlacements[12] == nil,
+	"Loading the same placements again preserves the reconciled slots")
 local full = { PlotUpgradeLevel = 5, Items = {}, PlotPlacements = {} }
 for slot = 1, 20 do
 	local uid = "fish" .. slot
-	full.Items[uid] = { Weight = slot }
+	full.Items[uid] = { ItemId = currentFishId, Weight = slot }
 	full.PlotPlacements[tostring(slot)] = uid
 end
 migrate(full)
@@ -51,7 +66,7 @@ for slot = 1, 20 do
 	assert(full.Items[uid].Weight == slot)
 	assert(full.PlotPlacements[slot] == (if slot <= 15 then uid else nil))
 end
-local legacy = { Items = { a = {} }, PlotPlacements = { ["10"] = "a" } }
+local legacy = { Items = { a = { ItemId = currentFishId } }, PlotPlacements = { ["10"] = "a" } }
 migrate(legacy)
 assert(legacy.PlotUpgradeLevel == 0 and legacy.PlotPlacements[10] == "a")
 

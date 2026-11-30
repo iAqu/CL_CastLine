@@ -44,11 +44,30 @@ local function dispose()
 	local audio = owner.fishAudio
 	owner:Destroy()
 	owner:Destroy()
-	assert(not gui:FindFirstChild("ConfettiLayer") and not next(audio.sounds)
+	assert(not Confetti.findCanvas(gui) and not next(audio.sounds)
 		and not audio.folder, "Exit left particles or sounds alive")
 	gui:Destroy()
 	owner, gui = nil, nil
 end
+
+local function assertResponsiveSize(overlay)
+	local canvas = Instance.new("Frame")
+	canvas.BackgroundTransparency = 1
+	canvas.Parent = overlay
+	local piece = Instance.new("Frame")
+	piece.Visible = false
+	piece.Parent = canvas
+	local baseSize = Vector2.new(24, 12)
+	Confetti.setPieceSize(piece, baseSize)
+	for _, size in { Vector2.new(844, 390), Vector2.new(1280, 720), Vector2.new(1920, 1080), Vector2.new(2560, 1080) } do
+		canvas.Size = UDim2.fromOffset(size.X, size.Y)
+		task.wait()
+		local expected = baseSize * (math.min(size.X, size.Y) / 720)
+		assert((piece.AbsoluteSize - expected).Magnitude < 1.5, "Particle must keep its shape and follow the short edge")
+	end
+	canvas:Destroy()
+end
+
 local motion = require(storage.Modules.FishingLiftMotion)
 local landing = motion.Timing(config.Bite, false).landAt
 local ok, err = xpcall(function()
@@ -60,9 +79,9 @@ local ok, err = xpcall(function()
 		Confetti.clear(gui)
 		owner.info:Update(landing - 0.01, fish)
 		local before = report.sounds.FishSuccess or 0
-		assert(not gui:FindFirstChild("ConfettiLayer"), "Celebrated before the reveal")
+		assert(not Confetti.findCanvas(gui), "Celebrated before the reveal")
 		owner.info:Update(landing + 0.01, fish)
-		assert(gui.RevealInfo.Visible and gui:FindFirstChild("ConfettiLayer"), "Reveal did not create the layer")
+		assert(gui.RevealInfo.Visible and Confetti.findCanvas(gui), "Reveal did not create the layer")
 		assert(report.sounds.FishSuccess == before + 1 and report.sounds.Gui_Fuse_Success == before + 1,
 			"Reveal must synchronously start both sounds")
 		owner.info:Update(landing + 0.02, fish)
@@ -79,7 +98,7 @@ local ok, err = xpcall(function()
 		report.rarities += 1
 	end
 	task.wait(0.1)
-	local layer = assert(gui:FindFirstChild("ConfettiLayer"))
+	local layer = assert(Confetti.findCanvas(gui))
 	local left, right = false, false
 	for _, piece in layer:GetChildren() do
 		left = left or piece.Position.X.Scale < 0.15
@@ -98,7 +117,7 @@ local ok, err = xpcall(function()
 	local fish = bite("Common")
 	owner.bite = fish
 	owner.info:Update(landing + 0.01, fish)
-	assert(gui:FindFirstChild("ConfettiLayer") and report.sounds.FishSuccess == before,
+	assert(Confetti.findCanvas(gui) and report.sounds.FishSuccess == before,
 		"Muted fishing must retain confetti and skip audio")
 	enabled = true
 	owner:RefreshSoundSetting()
@@ -112,7 +131,7 @@ local ok, err = xpcall(function()
 	local egg = bite("Rare", true)
 	owner.bite = egg
 	owner.info:Update(motion.Timing(config.Bite, true).riseEnd, egg)
-	assert(not gui:FindFirstChild("ConfettiLayer"), "Egg received fish confetti")
+	assert(not Confetti.findCanvas(gui), "Egg received fish confetti")
 	owner:_setPhase("Caught")
 	owner:_setPhase("Caught")
 	assert(report.sounds.FishSuccess == before + 1 and report.sounds.Gui_Fuse_Success == before,
@@ -126,23 +145,36 @@ local ok, err = xpcall(function()
 		owner.info:Update(10, fish)
 		owner:_setPhase(phase)
 	end
-	assert(not gui:FindFirstChild("ConfettiLayer"), "Escape or empty reel created confetti")
+	assert(not Confetti.findCanvas(gui), "Escape or empty reel created confetti")
 	assert(report.sounds.FishSuccess == before + 1 and report.sounds.Gui_Fuse_Success == before,
 		"Escape or empty reel played showcase audio")
 
-	-- 窄屏画布验证两侧发射、粒子回收和 clear 后再次播放。
+	-- 窄屏来源也应在共享全屏画布中播放。检查尺寸、两侧发射和各来源的清理。
 	local canvas = Instance.new("Frame")
-	canvas.Name, canvas.Size, canvas.BackgroundTransparency = "MobileCanvas", UDim2.fromOffset(390, 844), 1
+	canvas.Name, canvas.Size, canvas.BackgroundTransparency = "MobileCanvas", UDim2.fromOffset(844, 390), 1
 	canvas.Parent = gui
 	Confetti.play(canvas, "sideCannons")
 	task.wait(0.1)
-	layer = assert(canvas:FindFirstChild("ConfettiLayer"))
+	layer = assert(Confetti.findCanvas(canvas))
+	local overlay = assert(playerGui:FindFirstChild("ConfettiGui"))
+	assert(layer.Parent == overlay and layer.AbsoluteSize == overlay.AbsoluteSize, "Source dimensions clipped the overlay")
+	assert(overlay.DisplayOrder == 9000 and overlay.ScreenInsets == Enum.ScreenInsets.None, "Wrong overlay layer or insets")
+	assert(not layer.Active and not layer.Selectable, "The overlay must allow gameplay input through")
 	left, right = false, false
 	for _, piece in layer:GetChildren() do
 		left = left or piece.Position.X.Scale < 0.15
 		right = right or piece.Position.X.Scale > 0.85
 	end
-	assert(left and right and canvas.AbsoluteSize == Vector2.new(390, 844), "Narrow canvas lost a side cannon")
+	assert(left and right and canvas.AbsoluteSize == Vector2.new(844, 390), "Narrow canvas lost a side cannon")
+	assertResponsiveSize(overlay)
+	local otherSource = canvas:Clone()
+	otherSource.Parent = gui
+	Confetti.startSideCannons(otherSource)
+	local otherLayer = assert(Confetti.findCanvas(otherSource))
+	assert(otherLayer ~= layer and otherLayer.Parent == overlay, "Concurrent sources must have separate canvases")
+	otherSource:Destroy()
+	task.wait()
+	assert(not otherLayer.Parent and layer.Parent == overlay, "Closing one source removed another source's confetti")
 	task.wait(5.3)
 	assert(#layer:GetChildren() > 0, "Expected pooled frames after the sequence")
 	for _, piece in layer:GetChildren() do
@@ -154,10 +186,10 @@ local ok, err = xpcall(function()
 	Confetti.play(canvas, "sideCannons")
 	Confetti.clear(canvas)
 	task.wait(0.6)
-	assert(not canvas:FindFirstChild("ConfettiLayer"), "Cleared deferred sequence emitted again")
+	assert(not Confetti.findCanvas(canvas), "Cleared deferred sequence emitted again")
 	Confetti.play(canvas, "sideCannons")
 	task.wait(0.1)
-	assert(#canvas.ConfettiLayer:GetChildren() > 0, "Clear prevented the next sequence from playing")
+	assert(#assert(Confetti.findCanvas(canvas)):GetChildren() > 0, "Clear prevented the next sequence from playing")
 	Confetti.clear(canvas)
 	report.mobileCanvas = true
 	dispose()

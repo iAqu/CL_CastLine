@@ -261,7 +261,7 @@ local modules = {
 			return currentAnchor ~= nil and exit
 		end,
 	},
-	SoundHelper = { PlaySound = function() end },
+	SoundHelper = { PlayCashRegister = function() end },
 }
 local services = {
 	GuiService = guiService,

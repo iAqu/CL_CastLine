@@ -1,10 +1,13 @@
 local Players = game:GetService("Players")
+local ReplicatedFirst = game:GetService("ReplicatedFirst")
 local TweenService = game:GetService("TweenService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
 local Config = require(script.Parent.FishingConfig)
+local DeepCatchFishMotion = require(script.Parent.DeepCatchFishMotion)
+local FishingDepth = require(script.Parent.FishingDepth)
 local CastPresentation = require(script.Parent.FishingCastPresentation)
 local WaterEffects = require(script.Parent.FishingWaterEffects)
 local ProjectileMath = require(script.Parent.FishingProjectileMath)
@@ -12,6 +15,7 @@ local RigUtil = require(script.Parent.FishingRigUtil)
 local WaterSurfaceUtil = require(script.Parent.WaterSurfaceUtil)
 local FishingBiteSequence = require(script.Parent.FishingBiteSequence)
 local FishingCatchMeter = require(script.Parent.FishingCatchMeter)
+local FishingAudio = require(script.Parent.FishingAudio)
 local BaitElasticMotion = require(script.Parent.BaitElasticMotion)
 local FishingSequenceInfo = require(script.Parent.FishingSequenceInfo)
 local FishingRoll = require(script.Parent.FishingRoll)
@@ -25,9 +29,11 @@ local HOOK_LOOKUP_INTERVAL = 0.35
 local HOOK_LOOKUP_TIMEOUT = 1.5
 local WIND_STREAK_DISTANCE = 8
 local WIND_STREAK_EDGE_BIAS = 1.25
+local LUCK_PER_DEPTH_ZONE = 3
 
 local FishingCastSequence = {}
 FishingCastSequence.__index = FishingCastSequence
+local depthZones
 
 local function landingDuration()
 	local settings = Config.Landing
@@ -39,16 +45,12 @@ local function smoothstep(value)
 	return t * t * (3 - 2 * t)
 end
 
-local function limitMagnitude(offset, maximum)
-	return if offset.Magnitude > maximum then offset.Unit * maximum else offset
+local function entryPulse(elapsed, attack, recovery)
+	return smoothstep(elapsed / attack) * (1 - smoothstep((elapsed - attack) / recovery))
 end
 
-local function diveProgress(view, now)
-	if now >= view.diveEndAt then
-		return 1
-	end
-	local time = math.clamp((now - view.diveStartAt) / (view.diveEndAt - view.diveStartAt), 0, 1)
-	return view.diveStartProgress + (1 - view.diveStartProgress) * time
+local function limitMagnitude(offset, maximum)
+	return if offset.Magnitude > maximum then offset.Unit * maximum else offset
 end
 
 local function canTapCatch(bite)
@@ -114,7 +116,8 @@ function FishingCastSequence:_sound(name, volume, pitch)
 		return nil
 	end
 	local sound = Instance.new("Sound")
-	sound.Name, sound.SoundId = name, settings.Id
+	sound.Name = name
+	sound.SoundId = if name == "ButtonClick" then FishingAudio.GetButtonClickId() else settings.Id
 	sound.Volume, sound.Looped = volume or settings.Volume, settings.Looped == true
 	sound.PlaybackSpeed = pitch or settings.Pitch or 1
 	sound.Parent = self.folder
@@ -174,6 +177,11 @@ function FishingCastSequence:_impulse(settings, now, bonus)
 	})
 end
 
+local function fovImpulse(elapsed, recovery)
+	local attack = Config.Camera.Attack
+	return if elapsed < attack then elapsed / attack else math.max(0, 1 - (elapsed - attack) / recovery) ^ 2
+end
+
 -- 同一更新内计算所有冲击，保持镜头只有一个写入点。
 function FishingCastSequence:_sampleImpulses(now)
 	local x, y, rx, ry, rz, fov = 0, 0, 0, 0, 0, 0
@@ -196,10 +204,7 @@ function FishingCastSequence:_sampleImpulses(now)
 				rz += math.noise(t, seed + 9) * 0.04 * strength
 			end
 			if settings.Fov and recovery > 0 then
-				local envelope = if elapsed < Config.Camera.Attack
-					then elapsed / Config.Camera.Attack
-					else math.max(0, 1 - (elapsed - Config.Camera.Attack) / recovery) ^ 2
-				fov += settings.Fov * envelope
+				fov += settings.Fov * fovImpulse(elapsed, recovery)
 			end
 		end
 	end
@@ -328,6 +333,51 @@ function FishingCastSequence:_bindGui(playerGui)
 	self.vignette = FishingVignette.new(playerGui, self)
 end
 
+function FishingCastSequence:_bindMeterLayout()
+	local meter, sequenceGui = self.meter, self.gui
+	local referenceWidth, referenceHeight = 1920, 1080
+	local size = meter.holder.Size
+	local width = size.X.Scale * referenceWidth + size.X.Offset
+	local height = size.Y.Scale * referenceHeight + size.Y.Offset
+	self:_save(meter.holder, { "Size" })
+
+	local barSize = meter.bar.Size
+	local barHeight = barSize.Y.Scale * height + barSize.Y.Offset
+	for index = 1, Config.Meter.Segments - 1 do
+		local segment = meter.bar:FindFirstChild("Seg" .. index)
+		if segment then
+			self:_save(segment, { "Size" })
+			local segmentSize = segment.Size
+			segment.Size = UDim2.new(
+				segmentSize.X.Scale, segmentSize.X.Offset, segmentSize.Y.Scale + segmentSize.Y.Offset / barHeight, 0
+			)
+		end
+	end
+
+	local lastScale
+	local function resize()
+		if self.destroyed then
+			return
+		end
+		local castSize, sequenceSize = meter.gui.AbsoluteSize, sequenceGui.AbsoluteSize
+		-- Keep the guide prompt within the available width down to a 4:3 canvas.
+		local scale = math.min(
+			castSize.Y / referenceHeight, sequenceSize.Y / referenceHeight, castSize.X / 1440, sequenceSize.X / 1440
+		)
+		if scale <= 0 or scale == lastScale then
+			return
+		end
+		lastScale = scale
+		local scaledSize = UDim2.fromOffset(width * scale, height * scale)
+		meter.holder.Size = scaledSize
+	end
+	self.meterLayoutConnections = {
+		meter.gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(resize),
+		sequenceGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(resize),
+	}
+	resize()
+end
+
 function FishingCastSequence:_bindCastMeter(meter)
 	self:_save(meter.holder, { "Visible" })
 	if self.fixedCast then
@@ -338,6 +388,11 @@ function FishingCastSequence:_bindCastMeter(meter)
 		self:_save(meter.label, { "Visible" })
 		self:_save(meter.prompt, { "Text", "Visible" })
 		self.castPromptText = meter.prompt.Text
+		if self.options and self.options.guide then
+			self:_save(meter.prompt, { "Size" })
+			local size = meter.prompt.Size
+			meter.prompt.Size = UDim2.new(2.4, 0, size.Y.Scale, size.Y.Offset)
+		end
 		meter.bar.Visible, meter.marker.Visible, meter.prompt.Visible = true, true, true
 		meter.label.Visible = false
 		meter.marker.Position = UDim2.fromScale(0.5, 1)
@@ -356,7 +411,7 @@ function FishingCastSequence:_bindCastMeter(meter)
 	meter.holder.Visible, meter.gui.Enabled = true, true
 	self.meterStarted, self.lastMeterStep = os.clock(), 0
 	self.meterProgress, self.meterDirection = 0, 1
-	if self.fixedCast and self.info then
+	if self.fixedCast and self.info and not self.info.depthCast then
 		self.info:SetLuck(self.fullLuck * FishingRoll.GetCastLuckMultiplier(0), self.meterStarted, true)
 	end
 end
@@ -376,6 +431,7 @@ end
 function FishingCastSequence:_init(rig, playerGui, meter, animation, baitTemplate, options)
 	self.options, self.sounds = options or {}, {}
 	self.fishingDepth = Config.Landing.FishingDepth
+	self.diveTime = Config.Landing.DiveTime
 	self.fixedCast = self.options.fixedCast
 	self.fishAudio = self.options.audio
 	self.originals, self.createdScales = {}, {}
@@ -437,9 +493,10 @@ function FishingCastSequence:_init(rig, playerGui, meter, animation, baitTemplat
 	self.trail, self.trailA, self.trailB = trail, trailA, trailB
 
 	if self.options.tapCatch then
-		self.catchMeter = FishingCatchMeter.new(meter, self.gui)
+		self.catchMeter = FishingCatchMeter.new(playerGui)
 	end
 	self:_bindCastMeter(meter)
+	self:_bindMeterLayout()
 	local humanoid = assert(rig:FindFirstChildOfClass("Humanoid"))
 	self.castGroundY = self.options.castGroundY or (self.root.Position.Y - humanoid.HipHeight - self.root.Size.Y * 0.5)
 	local animator = humanoid:FindFirstChildOfClass("Animator")
@@ -601,7 +658,7 @@ function FishingCastSequence:BeginCast(now: number)
 	return true
 end
 
-function FishingCastSequence:Cast(value: number, distance: number?, luck: number?, castRating: string?)
+function FishingCastSequence:Cast(value: number, distance: number?, luck: number?, castRating: string?, result)
 	if self.phase ~= "Preparing" and not self.castWindupPending then
 		return
 	end
@@ -616,6 +673,11 @@ function FishingCastSequence:Cast(value: number, distance: number?, luck: number
 	local now = os.clock()
 	self.castWindupPending = nil
 	self.distance = distance or (if self.fixedCast then Config.FixedCastDistance else ProjectileMath.Distance(value))
+	if result then
+		self.fishingDepth = if result.targetY then self:_waterTarget().Y - result.targetY else result.depth
+		self.diveTime = result.diveTime or Config.GetDiveTime(self.fishingDepth)
+		self.folder:SetAttribute("FishingDepth", result.depth)
+	end
 	self.folder:SetAttribute("Distance", self.distance)
 	self.folder:SetAttribute("CastRating", castRating or self.castRating)
 	CastPresentation.Select(self, castRating)
@@ -624,9 +686,16 @@ function FishingCastSequence:Cast(value: number, distance: number?, luck: number
 	end
 	self.castClickedAt = if self.castWindup then self.castClickedAt else now
 	if self.info then
-		self.info:SetCastProgress(value)
-		if luck then
-			self.info:SetLuck(luck, now, true)
+		if self.info.depthCast then
+			if result and result.depth then
+				depthZones = depthZones or FishingDepth.Sort(require(ReplicatedFirst.Data.ZonesData))
+				self.depthCastTarget = result.depth
+			end
+		else
+			self.info:SetCastProgress(value)
+			if luck then
+				self.info:SetLuck(luck, now, true)
+			end
 		end
 	end
 	self.castBlendAt = now
@@ -646,14 +715,129 @@ function FishingCastSequence:_waterTarget()
 	return Vector3.new(position.X, waterY, position.Z)
 end
 
-function FishingCastSequence:_diveOffset(now)
+function FishingCastSequence:_sampleDive(now)
 	local depth = self.fishingDepth or 0
-	if depth > 0 and self.landedAt then
-		local view = self.landingView
-		local progress = if view then diveProgress(view, now) else (now - self.landedAt) / Config.Landing.DiveTime
-		depth *= smoothstep(progress)
+	if depth <= 0 or not self.landedAt then
+		return depth, 0
 	end
-	return -depth
+	local motion = self.diveMotion
+	if motion then
+		return Config.SampleDive(depth, motion.duration, now - motion.startedAt, motion.speed, motion.depth)
+	end
+	return Config.SampleDive(depth, self.diveTime or Config.GetDiveTime(depth), now - self.landedAt, self.waterEntrySpeed or 0)
+end
+
+function FishingCastSequence:_diveEndAt()
+	local motion = self.diveMotion
+	return if motion then motion.startedAt + motion.duration
+		else self.landedAt + (self.diveTime or Config.GetDiveTime(self.fishingDepth or 0))
+end
+
+function FishingCastSequence:_updateDepthCastDisplay(now)
+	local targetDepth = self.depthCastTarget
+	if not targetDepth or not self.flightStarted or self.info.depthCastFinished then
+		return
+	end
+	local depth, settledAt = 0, nil
+	if self.landedAt then
+		local diveEnd = self:_diveEndAt()
+		if now >= diveEnd then
+			depth, settledAt = targetDepth, diveEnd
+		elseif self.fishingDepth > 0 then
+			-- Use the same dive motion as the bait, expressed in the server's depth coordinates.
+			local depthProgress = math.clamp(self:_sampleDive(now) / self.fishingDepth, 0, 1)
+			depth = targetDepth * depthProgress
+		end
+	end
+	local zone, zoneIndex = FishingDepth.GetZoneAtDepth(depthZones, depth)
+	local luck = 1
+	if zone then
+		local zoneProgress = (depth - zone.MinDepth) / (zone.MaxDepth - zone.MinDepth)
+		luck += ((zoneIndex - 1) + zoneProgress) * LUCK_PER_DEPTH_ZONE
+	end
+	self.info:SetDepthCastDisplay(luck, zone, settledAt)
+end
+
+function FishingCastSequence:_updateDiveEffects(now, camera)
+	if not self.diveFromFov then
+		return
+	end
+	WaterEffects.UpdateBaitBubbles(self, self:_waterTarget().Y, UserInputService.TouchEnabled)
+	local stopAt = self:_diveEndAt() - Config.Landing.DiveReboundTime
+	local phase = self.bite and self.bite.timeline.phase
+	local canDive = self.phase == "Waiting" and (not phase or phase == "Settling" or phase == "Waiting")
+	local diving = canDive and not self.diveTrailStopped and now < stopAt
+	local submerged = (diving or self.diveColor ~= nil) and WaterSurfaceUtil.IsPointSubmerged(camera.CFrame.Position)
+	if diving then
+		WaterEffects.UpdateDive(self, now)
+		if self.trail.Enabled then
+			local right = self.forward:Cross(Vector3.yAxis)
+			self.trailA.Position = self.bait.CFrame:VectorToObjectSpace(right) * self.bait.Size.Y * 0.25
+			self.trailB.Position = -self.trailA.Position
+		end
+	else
+		if not self.diveTrailStopped then
+			self.diveTrailStopped = true
+			self.trail.Enabled = false
+			self.characterVFX:StopFlight(now)
+		end
+		if self.diveVFX then
+			WaterEffects.StopDive(self, now, self.phase ~= "Waiting" or phase == "Reeling")
+		end
+	end
+
+	if diving and submerged and not self.diveCameraEntryAt then
+		self.diveCameraEntryAt = now
+		local color = Instance.new("ColorCorrectionEffect")
+		color.Name, color.Parent = "FishingDiveEntryColor", camera
+		self.diveColor = color
+	end
+	local color = self.diveColor
+	if color then
+		local settings = Config.Camera.Dive
+		local elapsed = now - self.diveCameraEntryAt
+		if not (canDive and submerged and color.Parent == camera)
+			or elapsed >= settings.EntryTintAttack + settings.EntryTintRecovery then
+			color:Destroy()
+			self.diveColor = nil
+		else
+			local amount = entryPulse(elapsed, settings.EntryTintAttack, settings.EntryTintRecovery)
+			color.TintColor = Color3.new(1, 1, 1):Lerp(Color3.fromRGB(unpack(settings.EntryTint)), amount)
+		end
+	end
+end
+
+function FishingCastSequence:_updateWaitingLight(now, camera)
+	if not self.landedAt or (self.fishingDepth or 0) <= 0 then
+		return
+	end
+	if self.phase == "Reeling" or self.phase == "Reeled" then
+		WaterEffects.ClearWaitingLight(self)
+		return
+	end
+
+	local timeline = self.bite and self.bite.timeline
+	local phase = if timeline then timeline.phase else self.phase
+	local active = now >= self:_diveEndAt()
+		and (phase == "Settling" or phase == "Waiting" or phase == "Approaching"
+			or phase == "Holding" or phase == "Nibbling")
+	if active and phase == "Approaching" and timeline and timeline.deepCatch then
+		active = timeline:GetDeepCatchEntranceTime(now) < Config.GetDeepCatchContactTime()
+	end
+	if not active and not self.waitingLight then
+		return
+	end
+	if not camera or not WaterSurfaceUtil.IsPointSubmerged(camera.CFrame.Position) then
+		WaterEffects.ClearWaitingLight(self)
+		return
+	end
+
+	local surface = if active and not self.waitingLight then self:_waterTarget() else nil
+	WaterEffects.UpdateWaitingLight(self, now, surface, active)
+end
+
+function FishingCastSequence:_diveOffset(now)
+	return -(self:_sampleDive(now))
 end
 
 function FishingCastSequence:_baitTarget(now, surface)
@@ -821,19 +1005,36 @@ function FishingCastSequence:OnCatchEscaped(round, now)
 		return
 	end
 	self.hookPending, self.catchLookupNeeded = nil, false
-	self.catchProgress, self.catchProgressAt = 0, nil
+	self.catchProgress, self.catchProgressAt, self.catchHookedAt = 0, nil, nil
 	bite:RejectHook(now, true)
 end
 
-function FishingCastSequence:_applyCatchProgress(bite, reply)
-	if reply.hookedAt and bite.timeline.phase == "Bite" then
-		local localHookAt = self.localRoundStart + (reply.hookedAt - self.serverRoundStart)
+function FishingCastSequence:_presentCatchHook(bite)
+	if self.catchHookedAt and bite.timeline.phase == "Bite" then
+		local localHookAt = self.localRoundStart + (self.catchHookedAt - self.serverRoundStart)
 		bite:TryHook(math.max(bite.timeline.biteAt, localHookAt), nil, true)
 	end
-	if reply.sequence and reply.sequence >= self.catchProgressSequence then
+end
+
+function FishingCastSequence:_applyCatchProgress(bite, reply)
+	if reply.sequence and reply.sequence < self.catchProgressSequence then
+		return
+	end
+	if reply.sequence then
 		self.catchProgressSequence = reply.sequence
 		self.catchProgress, self.catchProgressAt = reply.progress, reply.lastTapAt
 	end
+	self.catchHookedAt = self.catchHookedAt or reply.hookedAt
+	self:_presentCatchHook(bite)
+end
+
+function FishingCastSequence:OnCatchHooked(round, reply)
+	local bite = self.bite
+	if self.destroyed or self.round ~= round or not bite or not bite.timeline.deepCatch
+		or (bite.timeline.phase ~= "Approaching" and not canTapCatch(bite)) then
+		return
+	end
+	self:_applyCatchProgress(bite, reply)
 end
 
 function FishingCastSequence:_tapCatch(now)
@@ -1033,7 +1234,7 @@ function FishingCastSequence:_setBaitVisible(visible)
 	end
 end
 
-function FishingCastSequence:_presentBait(phase, elapsed)
+function FishingCastSequence:_presentBait(phase, elapsed, strike)
 	if self.bitePrompt then
 		local settings = Config.Bite.Prompt
 		local alpha = if phase == "Bite" then math.clamp((elapsed or 0) / settings.PopTime, 0, 1) else 0
@@ -1043,20 +1244,24 @@ function FishingCastSequence:_presentBait(phase, elapsed)
 	end
 	local visible = phase ~= "Lifting" and phase ~= "Caught" and phase ~= "Reeled"
 	self:_setBaitVisible(visible)
+	local waterLight = self.landedAt ~= nil and visible and phase ~= "Reeling"
+	if self.baitLight then
+		self.baitLight.Enabled = waterLight
+	end
 	local fade = if phase == "Struggling"
 		then math.clamp((elapsed or 0) / Config.Bite.Struggle.HighlightFadeTime, 0, 1)
 		elseif not visible then 1
 		else 0
 	fade = fade * fade * (3 - 2 * fade)
-	local biting = phase == "Bite" or phase == "Struggling"
-	local firstPerson = phase == "Approaching" and self.bite and self.bite.timeline.deepCatch
-	local waitingUnderwater = firstPerson or (not biting and visible and phase ~= "Reeling"
-		and (self.fishingDepth or 0) > 0 and WaterSurfaceUtil.IsPointSubmerged(self.bait.Position))
-	local fill = if biting then Config.Bite.BaitFillTransparency elseif waitingUnderwater then 0.86 else 1
-	self.baitHighlight.FillColor = if waitingUnderwater then self.waitingBaitFill else self.bitingBaitFill
+	local biting = strike or phase == "Bite" or phase == "Struggling"
+	local waterFill = waterLight and not biting
+	local fill = if biting then Config.Bite.BaitFillTransparency elseif waterFill then 0.58 else 1
+	local keepWhiteOutline = phase == "Struggling" and not (self.bite and self.bite.isEgg)
+	local outlineFade = if keepWhiteOutline then 0 else fade
+	self.baitHighlight.FillColor = if waterFill then self.waitingBaitFill else self.bitingBaitFill
 	self.baitHighlight.FillTransparency = fill + (1 - fill) * fade
-	self.baitHighlight.OutlineTransparency = fade
-	self.baitHighlight.Enabled = visible and fade < 1
+	self.baitHighlight.OutlineTransparency = outlineFade
+	self.baitHighlight.Enabled = visible and outlineFade < 1
 end
 
 function FishingCastSequence:_updateLine()
@@ -1091,11 +1296,12 @@ function FishingCastSequence:_startBiteRound(now, readyAt, round)
 		self.waterVFX = {}
 		self.splashes, self.ripples = {}, {}
 	end
-	if (self.fishingDepth or 0) == 0 then
+	if (self.round or 0) > 0 and (self.fishingDepth or 0) == 0 then
 		BaitElasticMotion.Apply(self, CFrame.new(self:_waterTarget()) * CFrame.Angles(0, self.spin or 0, 0), Vector3.one)
 	end
 	self:_presentBait("Waiting")
 	self.catchProgress, self.catchProgressAt, self.lastCatchTap = 0, nil, nil
+	self.catchHookedAt, self.catchSurges = nil, nil
 	self.catchTapSequence, self.catchProgressSequence = 0, 0
 	self.catchLookupNeeded, self.catchLookupPending, self.catchLookupAt = false, false, nil
 	if round then
@@ -1114,6 +1320,7 @@ function FishingCastSequence:_startBiteRound(now, readyAt, round)
 		if round.entrance and self.options.tapCatch then
 			self.bite:SetDeepCatch(round.entrance, biteAt, round.seed)
 			self.catchProgress, self.catchProgressAt = Config.DeepCatch.InitialProgress, round.biteAt
+			self.catchSurges = Config.GetCatchSurges(Random.new(round.seed))
 		else
 			timeline.scheduledBiteAt = biteAt
 			timeline.scheduledBiteEndsAt = now + (round.biteEndsAt - round.startedAt)
@@ -1127,7 +1334,7 @@ function FishingCastSequence:_startBiteRound(now, readyAt, round)
 		self.bite.fish:SetAttribute("Rarity", fish.Rarity)
 		self.bite.fish:SetAttribute("DisplayName", fish.DisplayName)
 		self.folder:SetAttribute("Luck", round.luck)
-		if self.info then
+		if self.info and not self.info.depthCast then
 			self.info:SetLuck(round.luck, os.clock())
 		end
 		self.round = round.round
@@ -1165,9 +1372,18 @@ function FishingCastSequence:_requestBiteRound()
 		self.localRoundStart = receivedAt + (round.startedAt - serverAnchor)
 		local localReadyAt = self.localRoundStart + (round.readyAt - round.startedAt)
 		if self.landingView and round.entrance then
-			local localBiteAt = self.localRoundStart + (round.biteAt - round.startedAt)
-			self.readyAt = localBiteAt - Config.DeepCatch.EntranceTime
-			self:_alignLandingDive(receivedAt, self.readyAt)
+			self.readyAt = localReadyAt
+			if round.round == 1 then
+				local timing = Config.Transition.DeepCatch
+				local coverStart = localReadyAt - timing.Cover - timing.Hold
+				if receivedAt <= coverStart then
+					local settleAt = coverStart - Config.Landing.HoldTime
+					self:_alignLandingDive(receivedAt, settleAt)
+					if self:_diveEndAt() <= settleAt + 1e-6 then
+						self.deepCatchCoverAt = localReadyAt
+					end
+				end
+			end
 		else
 			self.landingView = nil
 			self.readyAt = math.max(self.readyAt, localReadyAt)
@@ -1185,19 +1401,31 @@ function FishingCastSequence:_lockLandingView(now)
 	self.landingView = {
 		rotation = self.shotFrom.Rotation,
 		distance = math.max(1, (self.shotFrom.Position - self.shotFocusFrom).Magnitude),
-		fov = self.fovFrom,
-		diveStartAt = now,
-		diveEndAt = now + Config.Landing.DiveTime,
-		diveStartProgress = 0,
+		fov = Config.Camera.BaitView.Fov,
+		entryFocusOffset = self.shotFocusFrom - self:_waterTarget(),
+		enteredAt = now,
 	}
 end
 
-function FishingCastSequence:_alignLandingDive(now, approachAt)
-	local view = self.landingView
-	-- Rebase the remaining descent at the current depth when the server clock arrives.
-	view.diveStartProgress = diveProgress(view, now)
-	view.diveStartAt = now
-	view.diveEndAt = math.max(now, approachAt)
+function FishingCastSequence:_alignLandingDive(now, settleAt)
+	local rebound = Config.Landing.DiveReboundTime
+	local descentRemaining = settleAt - now - rebound
+	if descentRemaining <= 0 or now >= self:_diveEndAt() - rebound then
+		return
+	end
+	local depth, speed = self:_sampleDive(now)
+	local peak = self.fishingDepth + Config.GetDiveOvershoot(self.fishingDepth)
+	if speed * descentRemaining <= 3 * (peak - depth) then
+		self.diveMotion = { depth = depth, speed = speed, startedAt = now, duration = settleAt - now }
+	end
+end
+
+function FishingCastSequence:GetDeepCatchCoverOpacity(now)
+	local approachAt = self.deepCatchCoverAt
+	if approachAt and now < approachAt then
+		return Config.GetDeepCatchCoverOpacity(now, approachAt)
+	end
+	return if self.deepCatchRevealAt then Config.GetDeepCatchCoverOpacity(now, self.deepCatchRevealAt) else 0
 end
 
 function FishingCastSequence:_land(now)
@@ -1206,16 +1434,24 @@ function FishingCastSequence:_land(now)
 		0, self.baitBaseSize.Y * 0.5 + Config.Bite.Prompt.HeightOffset, 0
 	)
 	self.landedAt = now
-	self.readyAt = now + Config.GetLandingSettleTime()
-	self.trail.Enabled = false
-	if self.castProfile and self.castProfile.Id == "Godlike" then
-		self.characterVFX:StopFlight(now)
+	if self.baitLight then
+		self.baitLight.Enabled = true
+	end
+	self.readyAt = now + Config.GetLandingSettleTime(self.diveTime)
+	local deep = (self.fishingDepth or 0) > 0
+	if not deep then
+		self.trail.Enabled = false
+		if self.castProfile and self.castProfile.Id == "Godlike" then
+			self.characterVFX:StopFlight(now)
+		end
 	end
 	self.track:Stop(0)
 	RigUtil.ApplyReadyPose(self.rig)
 	self:_setPhase("Waiting")
-	self:_shot("Landing", 0.4, now)
-	if (self.fishingDepth or 0) > 0 then
+	self:_shot("Landing", if deep then Config.Camera.Dive.EntryBlendTime else 0.4, now)
+	if deep then
+		self.waterEntrySpeed = math.max(0, -(self.velocity and self.velocity.Y or 0)) * Config.Landing.DiveEntrySpeedFactor
+		self.diveFromFov = self.renderedFov or self.fovFrom
 		self.shotFocusFrom = self.shotFocusFrom or self.bait.Position
 		self.diveCameraOffset = self.shotFrom.Position - self.shotFocusFrom
 		if self.options.tapCatch and not self.options.tutorial then
@@ -1223,11 +1459,17 @@ function FishingCastSequence:_land(now)
 		end
 	end
 	local strength = math.clamp(self.distance / 400, 0, 1)
-	self:_impulse(Config.Camera.Landing, now, strength)
+	if not deep then
+		self:_impulse(Config.Camera.Landing, now, strength)
+	end
 	self:_sound("Splash", Config.Sounds.Splash.Volume + strength * 0.2, 0.95 - strength * 0.25)
 	local surface = self:_waterTarget()
 	self:_playWaterVFX(now, Config.WaterVFX.Entry, surface)
-	self.continueLabel.Visible = false
+	self.continueLabel.Visible = self.options ~= nil and self.options.guide == true
+	if self.options and self.options.guide then
+		self.continueLabel.Text = Config.Bite.Text.Waiting
+		self.continueLabel.TextTransparency = 0
+	end
 	for index = 1, 3 do
 		self:_ripple(now + (index - 1) * Config.WaterRipple.LandingInterval, surface, 1, now)
 	end
@@ -1308,6 +1550,9 @@ function FishingCastSequence:_updateAction(now)
 end
 
 function FishingCastSequence:_landingOffset(elapsed)
+	if (self.fishingDepth or 0) > 0 then
+		return 0
+	end
 	local settings = Config.Landing
 	local sink = -BaitElasticMotion.BaseSize(self).Y * settings.SinkDepth
 	local peak = BaitElasticMotion.BaseSize(self).Y * settings.ReboundHeight
@@ -1393,8 +1638,8 @@ function FishingCastSequence:_updateBait(now, dt)
 					self.bite:Update(now, true)
 				end
 			end
-		elseif (self.fishingDepth or 0) > 0 then
-			-- 等待服务端回合期间，鱼饵仍按真实落水时刻下潜。
+		else
+			-- 等待服务端回合期间，仍按真实落水时刻更新鱼饵。
 			local position = self:_landingPosition(now, self:_waterTarget())
 			BaitElasticMotion.Apply(self, CFrame.new(position) * CFrame.Angles(0, self.spin or 0, 0), Vector3.one)
 			self:_presentBait("Settling", elapsed)
@@ -1457,7 +1702,7 @@ function FishingCastSequence:_protectShowcase(frame, center, radius, viewport, f
 end
 
 -- 延迟追随并少量抬升机位，抬头保留高度感；下落后逐渐恢复水平展示。
-function FishingCastSequence:_fishLiftCamera(now, target)
+function FishingCastSequence:_fishLiftCamera(now, target, viewport)
 	local bite, settings = self.bite, Config.Bite.FishLift
 	bite:_prepareLift(target)
 	local plan = bite.liftPlan
@@ -1469,6 +1714,7 @@ function FishingCastSequence:_fishLiftCamera(now, target)
 		local incoming = self.renderedStruggleFrame or self.cameraFrame
 		self.showcaseFrom = incoming - target
 		self.showcaseFocus = (self.renderedStruggleFocus or self.cameraFocus or self.biteFocus or target) - target
+		self.showcaseFromFov = self.renderedStruggleFov
 	end
 	local entry, pullback = self:_showcaseProgress(now)
 	local settle = smoothstep((elapsed - plan.timing.landAt) / (plan.timing.duration - plan.timing.landAt))
@@ -1478,7 +1724,7 @@ function FishingCastSequence:_fishLiftCamera(now, target)
 	local laggedScale = bite:_scaleAt("Lifting", laggedAt)
 	local centerOffset = bite.showcaseCenterOffset
 	local lagged = laggedFrame:PointToWorldSpace(centerOffset * laggedScale)
-	-- 落定机位由基础姿态决定，鱼身摆动只改变注视点。
+	-- 取景以未摆动的落定姿态为准，展示时让鱼在固定画面内摆动。
 	local goalFocus = bite:_liftFrame(plan.timing.duration, target):PointToWorldSpace(centerOffset * scale)
 	local focus = (target + self.showcaseFocus):Lerp(lagged:Lerp(goalFocus, settle), entry)
 	local size = math.max(bite.halfLength * 2, bite.bodyWidth) * scale
@@ -1501,10 +1747,13 @@ function FishingCastSequence:_fishLiftCamera(now, target)
 		position = (incoming + rise):Lerp(position, blend)
 		focus = (target + self.showcaseFocus + rise):Lerp(focus, blend)
 	end
-	if bite.showcaseFramingCenter then
-		focus = focus:Lerp(bite.showcaseFramingCenter, settle)
-	end
-	return CFrame.lookAt(position, focus), focus, settle
+	local shot = CFrame.lookAt(position, focus)
+	local radius = bite:GetShowcaseRadius() + Config.Bite.ShowcasePadding
+	local fov = Config.Bite.ShowcaseFov
+	local incomingFov = self.showcaseFromFov or fov
+	fov = incomingFov + (fov - incomingFov) * smoothstep(elapsed / settings.CameraBlend)
+	shot = self:_protectShowcase(shot, goalFocus, radius, viewport, fov, settle)
+	return shot, focus, settle, fov
 end
 
 function FishingCastSequence:_reelCamera(target, viewport)
@@ -1613,17 +1862,112 @@ function FishingCastSequence:_baitViewCamera(now, dt, viewport)
 	return CFrame.lookAt(eye, focus), fov, focus
 end
 
+local function limitDeepCatchAim(frame, aim, target, bank, tangent, aspect)
+	local eye, centered = frame.Position, frame.LookVector
+	local candidate = CFrame.lookAlong(eye, aim) * bank
+	local function baitInFrame(view)
+		local point = view:PointToObjectSpace(target)
+		local halfHeight = -point.Z * tangent
+		return halfHeight > 0 and math.abs(point.X) <= halfHeight * aspect * 0.50
+			and math.abs(point.Y) <= halfHeight * 0.36
+	end
+	if baitInFrame(candidate) then
+		return candidate
+	end
+	-- Find the farthest safe lead with the actual roll applied.
+	local safe, outside = 0, 1
+	for _ = 1, 6 do
+		local fraction = (safe + outside) * 0.5
+		candidate = CFrame.lookAlong(eye, centered:Lerp(aim, fraction)) * bank
+		if baitInFrame(candidate) then
+			frame, safe = candidate, fraction
+		else
+			outside = fraction
+		end
+	end
+	return frame
+end
+
+local function softLimit(value, limit)
+	local ratio = value / limit
+	return value / (1 + ratio ^ 4) ^ 0.25
+end
+
+local function frameDeepCatchAim(frame, aim, bank, tangent, aspect)
+	local targetDirection = frame.LookVector
+	local candidate = CFrame.lookAlong(frame.Position, aim) * bank
+	local targetInView = candidate:VectorToObjectSpace(targetDirection)
+	local depth = math.max(-targetInView.Z, 0.01)
+	local x = softLimit(targetInView.X / depth, 0.50 * tangent * aspect)
+	local y = softLimit(targetInView.Y / depth, 0.36 * tangent)
+
+	-- Build a level view that puts the target at these slopes after applying the roll.
+	local horizontal = Vector3.new(targetDirection.X, 0, targetDirection.Z)
+	local horizontalLength = math.max(horizontal.Magnitude, 0.0001)
+	local unrolled = bank:VectorToWorldSpace(Vector3.new(x, y, -1))
+	local lateralScale = if math.abs(unrolled.X) > horizontalLength * 0.9
+		then horizontalLength * 0.9 / math.abs(unrolled.X) else 1
+	local ray = (Vector3.new(unrolled.X * lateralScale, unrolled.Y * lateralScale, -1)).Unit
+	local yaw = math.asin(ray.X / horizontalLength)
+	local forward = horizontal / horizontalLength * math.cos(yaw) - frame.RightVector * math.sin(yaw)
+	local right = forward:Cross(Vector3.yAxis)
+	local pitch = math.atan2(targetDirection.Y, targetDirection:Dot(forward)) - math.atan2(ray.Y, -ray.Z)
+	local look = forward * math.cos(pitch) + Vector3.yAxis * math.sin(pitch)
+	return CFrame.fromMatrix(frame.Position, right, right:Cross(look), -look) * bank
+end
+
 function FishingCastSequence:_deepCatchCamera(target, time, viewport)
 	local bite, settings = self.bite, Config.DeepCatch
 	local baitRadius = BaitElasticMotion.BaseSize(self).Magnitude * 0.5
-	local progress = math.clamp(time / settings.EntranceTime, 0, 1)
+	local progress = Config.GetDeepCatchTravelProgress(time)
 	local mouth = bite.lastMouthPosition
-	local toBait = target - mouth
-	local eye = mouth + toBait.Unit * math.min(0.3, toBait.Magnitude * 0.5)
+	local focus = target
+	local direction = (target - mouth).Unit
+	local contactTime = Config.GetDeepCatchContactTime()
+	if time >= contactTime then
+		local anchor = bite:_feedingTarget(self:_waterTarget())
+		local contactFrame, contactMouth = bite:GetDeepCatchApproach(anchor, contactTime)
+		direction = contactFrame.LookVector
+		mouth = contactMouth:Lerp(mouth, 0.6)
+		focus = anchor:Lerp(target, 0.2)
+	end
 	local roll = math.sin(progress * math.pi * 2 * settings.SwayCycles) * (1 - progress) * math.rad(settings.RollDegrees)
 	local fov = 76 - 12 * smoothstep(progress)
-	local frame = CFrame.lookAt(eye, target) * CFrame.Angles(0, 0, roll)
-	return self:_protectShowcase(frame, target, baitRadius, viewport, fov, 1), fov, target
+	local motion = bite.deepCatchMotion
+	local lead = 0
+	if motion.POVProfile then
+		local fovOffset
+		roll, fovOffset, lead = DeepCatchFishMotion.SampleCamera(motion, progress, bite.motion.mirror)
+		fov += fovOffset
+	elseif motion.SwimStyle then
+		local fovOffset
+		roll, fovOffset, lead = DeepCatchFishMotion.Camera(motion.SwimStyle, progress, bite.motion.mirror)
+		fov += fovOffset
+	end
+	local aspect = math.max(viewport.X, 1) / math.max(viewport.Y, 1)
+	local tangent = math.tan(math.rad(fov * 0.5))
+	local halfAngle = math.atan(tangent * math.min(aspect, 1))
+	-- 用鱼嘴后的视距构图，避免临近鱼饵时防裁切逻辑提前钉住镜头。
+	local eye = mouth - direction * (baitRadius / math.sin(halfAngle))
+	local bank = CFrame.Angles(0, 0, roll)
+	local centered = CFrame.lookAt(eye, focus)
+	local frame = centered * bank
+	if lead > 0 then
+		local from, lookAhead = mouth, 0.28
+		if motion.POVProfile then
+			local _, behind = bite:GetDeepCatchApproach(target, math.max(time - 0.17, 0))
+			from, lookAhead = behind, 0.22
+		end
+		local _, ahead = bite:GetDeepCatchApproach(target, math.min(time + lookAhead, contactTime))
+		local travel = ahead - from
+		if travel.Magnitude > 0.0001 then
+			local aim = centered.LookVector:Lerp(travel.Unit, lead)
+			frame = if motion.POVProfile then frameDeepCatchAim(centered, aim, bank, tangent, aspect)
+				else limitDeepCatchAim(frame, aim, target, bank, tangent, aspect)
+			focus = eye + frame.LookVector * (focus - eye).Magnitude
+		end
+	end
+	return self:_protectShowcase(frame, target, baitRadius, viewport, fov, 1), fov, focus
 end
 
 function FishingCastSequence:_updateDeepCatchSpeedLines(camera)
@@ -1685,8 +2029,61 @@ function FishingCastSequence:_chaseCamera(dt)
 		local heading = if horizontal.Magnitude > 0.001 then horizontal.Unit else -self.forward
 		eye = focus + (heading * math.cos(pitch) + Vector3.yAxis * math.sin(pitch)) * distance
 	end
-	return CFrame.lookAt(eye, focus), 66 + math.clamp(velocity.Magnitude * 0.12, 0, 16),
-		if self.chaseStartPitch then focus else bait
+	return CFrame.lookAt(eye, focus), Config.Camera.FlightFov.Base, if self.chaseStartPitch then focus else bait
+end
+
+function FishingCastSequence:_flightFovOffset(now)
+	local settings = Config.Camera.FlightFov
+	local release = (self.castProfile or Config.CastProfiles.Normal).ReleaseImpulse
+	local elapsed = math.max(0, now - self.flightStarted)
+	local attack = Config.Camera.Attack
+	local handoff = smoothstep((elapsed - attack) / release.Recovery)
+	local speedOffset = math.min((self.velocity or self.forward).Magnitude * settings.SpeedScale, settings.MaxSpeedOffset)
+	local releaseOffset = release.Fov * math.min(elapsed / attack, 1)
+	return releaseOffset + (speedOffset - releaseOffset) * handoff
+end
+
+function FishingCastSequence:_diveFov(now, entranceFov)
+	local settings = Config.Camera.Dive
+	local base = Config.Camera.BaitView.Fov
+	local sinceStop = now - self:_diveEndAt()
+	if sinceStop >= 0 then
+		local recovery = smoothstep((sinceStop - settings.StopHold) / settings.StopRecovery)
+		local fov = base - settings.BrakeFov * (1 - recovery)
+		if entranceFov then
+			local blendAt = settings.StopHold + settings.StopRecovery + settings.EntranceFovHold
+			local blend = smoothstep((sinceStop - blendAt) / settings.EntranceFovBlend)
+			return fov + (entranceFov - fov) * blend
+		end
+		return fov
+	end
+
+	local _, speed = self:_sampleDive(now)
+	-- 部分力量档的下潜距离很短，按这一投的平均速度校准拉宽幅度。
+	local fullFovSpeed = math.clamp(
+		self.fishingDepth / (self.diveTime or Config.GetDiveTime(self.fishingDepth)) * settings.FullFovSpeedScale,
+		settings.FullFovSpeedMin,
+		settings.FullFovSpeedMax
+	)
+	local widened = base + settings.SpeedFov * math.clamp(speed / fullFovSpeed, 0, 1)
+	local brake = smoothstep(1 + sinceStop / settings.BrakeTime)
+	local fov = widened + (base - settings.BrakeFov - widened) * brake
+	local elapsed = math.max(0, now - self.landedAt)
+	local entry = smoothstep(elapsed / settings.EntryBlendTime)
+	return self.diveFromFov + (fov - self.diveFromFov) * entry
+		- settings.EntryFov * entryPulse(elapsed, settings.EntryImpactAttack, settings.EntryImpactRecovery)
+end
+
+function FishingCastSequence:_riseFovOffset(now)
+	local bite, settings = self.bite, Config.Bite.FishLift
+	local plan = bite.liftPlan
+	local elapsed = now - bite.timeline.startedAt
+	local riseEnd = plan.timing.riseEnd
+	local exit = smoothstep((elapsed - plan.exitAt) / settings.ExitFovBlend)
+	local peak = settings.RiseFov + (settings.Exit.Fov - settings.RiseFov) * exit
+	local recoveryAt = math.clamp(plan.exitAt + settings.ExitFovBlend, riseEnd * 0.55, riseEnd - settings.RiseFovRecoveryMin)
+	local recovery = smoothstep((elapsed - recoveryAt) / (riseEnd - recoveryAt))
+	return peak * smoothstep(elapsed / settings.RiseFovAttack) * (1 - recovery)
 end
 
 function FishingCastSequence:_diveCamera(now, elapsed, alpha, settledShot, settledFocus)
@@ -1695,7 +2092,7 @@ function FishingCastSequence:_diveCamera(now, elapsed, alpha, settledShot, settl
 	-- 承接上一帧，再将飞行机位相对鱼饵的偏移带过水线。
 	local focus = self.shotFocusFrom:Lerp(surface, alpha) + (movingBait - surface)
 	local blendTime = Config.Camera.Dive.SettleBlendTime
-	local blend = smoothstep((elapsed - (Config.Landing.DiveTime - blendTime)) / blendTime)
+	local blend = smoothstep((elapsed - (self.diveTime - blendTime)) / blendTime)
 	local eye = (focus + self.diveCameraOffset):Lerp(settledShot.Position, blend)
 	focus = focus:Lerp(settledFocus, blend)
 	return CFrame.lookAt(eye, focus), focus
@@ -1747,30 +2144,28 @@ end
 
 function FishingCastSequence:_struggleCamera(now, dt, viewport)
 	local bite, settings = self.bite, Config.Camera.Struggle
-	local startedAt = bite.timeline.startedAt
-	local landing = bite.timeline.deepCatch and self.landingView
+	local timeline = bite.timeline
+	local startedAt, deepCatch = timeline.startedAt, timeline.deepCatch
+	local landing = deepCatch and self.landingView
 	local view = self.struggleView
-	if not view or view.bite ~= bite or (not bite.timeline.deepCatch and view.startedAt ~= startedAt) then
+	if not view or view.bite ~= bite or (not deepCatch and view.startedAt ~= startedAt) then
 		local anchor = self:_waterTarget() - Vector3.yAxis * (self.fishingDepth or 0)
 		local baitView = Config.Camera.BaitView
-		local fov = baitView.Fov
-		local fixed
-		if landing then
-			local distance = math.min(landing.distance + settings.DeepPullback, settings.MaxDistance - settings.MaxShakeOffset)
-			fixed = CFrame.new(anchor - landing.rotation.LookVector * distance) * landing.rotation
-			fov = landing.fov
-		else
-			local offset = -self.forward * baitView.Distance + Vector3.yAxis * baitView.Height
-			if Config.Camera.FollowFishEnabled then
-				local aspect = math.max(viewport.X, 1) / math.max(viewport.Y, 1)
-				local halfAngle = math.atan(math.tan(math.rad(fov * 0.5)) * math.min(aspect, 1))
-				local radius = math.max(bite.halfLength, bite.presentationRadius) * bite.scale + 2
-				local distance = math.max(16, radius / math.sin(halfAngle))
-				offset = (-self.forward * 0.8 + Vector3.yAxis * 0.65) * distance
-			end
-			local eye = anchor + limitMagnitude(offset, settings.BaseDistance)
-			fixed = CFrame.lookAt(eye, anchor)
-		end
+		local followFish = Config.Camera.FollowFishEnabled
+		local offset = if followFish then -self.forward * 0.8 + Vector3.yAxis * 0.65
+			else -self.forward * baitView.Distance + Vector3.yAxis * baitView.Height
+		local rotation = if landing then landing.rotation else CFrame.lookAt(offset, Vector3.zero).Rotation
+		local fov = if landing then landing.fov else baitView.Fov
+		local aspect = math.max(viewport.X, 1) / math.max(viewport.Y, 1)
+		local halfAngle = math.atan(math.tan(math.rad(fov * 0.5)) * math.min(aspect, 1))
+		local sine = math.sin(halfAngle)
+		local bodyRadius = math.max(bite.halfLength, bite.presentationRadius) * bite.scale
+		local orbitRadius = bite.motion.orbitRadius or Config.Bite.Struggle.Radius
+		local maxDistance = if deepCatch then settings.MaxDistance else settings.SurfaceMaxDistance
+		local requestedDistance = (bodyRadius + orbitRadius) / sine
+		local cap = maxDistance - settings.MaxShakeOffset
+		local distance = math.clamp(requestedDistance, settings.MinDistance, cap)
+		local fixed = CFrame.new(anchor - rotation.LookVector * distance) * rotation
 		local clearance = settings.WallClearance + settings.MaxShakeOffset
 		view = {
 			bite = bite,
@@ -1778,18 +2173,34 @@ function FishingCastSequence:_struggleCamera(now, dt, viewport)
 			anchor = anchor,
 			frame = self:_wallSafeStruggleFrame(fixed, anchor, clearance),
 			fov = fov,
+			reframe = requestedDistance > cap,
 		}
-		if not bite.timeline.deepCatch then
+		if deepCatch then
+			-- Wait for the hook before blending away from the held bite shot.
+			local heldDistance = offset.Magnitude
+			if landing then
+				heldDistance = math.min(landing.distance + settings.DeepPullback, maxDistance - settings.MaxShakeOffset)
+			elseif followFish then
+				heldDistance = math.min(offset.Magnitude * math.max(16, (bodyRadius + 2) / sine),
+					settings.SurfaceMaxDistance)
+			end
+			local held = CFrame.new(anchor - rotation.LookVector * heldDistance) * rotation
+			view.from = self:_wallSafeStruggleFrame(held, anchor, clearance)
+		else
 			local incoming = self.cameraFrame
-			local incomingEye = anchor + limitMagnitude(incoming.Position - anchor, settings.BaseDistance)
+			local incomingEye = anchor + limitMagnitude(incoming.Position - anchor,
+				maxDistance - settings.MaxShakeOffset)
 			view.from = self:_wallSafeStruggleFrame(CFrame.new(incomingEye) * incoming.Rotation, anchor, clearance)
 			view.fromFov = self.cameraFov
 			view.fromFocus = self.cameraFocus or self.biteFocus or anchor
 		end
 		self.struggleView = view
 	end
-	local shot, focus = view.frame, view.anchor
-	if bite.timeline.phase == "Struggling" and not bite.timeline.tutorial and bite.lastMouthPosition then
+	local struggling = timeline.phase == "Struggling"
+	local blend = if struggling then smoothstep((now - startedAt) / settings.EntryBlendTime) else 0
+	local shot = if deepCatch and blend < 1 then view.from:Lerp(view.frame, blend) else view.frame
+	local focus = view.anchor
+	if struggling and not timeline.tutorial and bite.lastMouthPosition then
 		local look = shot.LookVector
 		local toward = bite.lastMouthPosition - shot.Position
 		local axis = look:Cross(toward)
@@ -1807,15 +2218,50 @@ function FishingCastSequence:_struggleCamera(now, dt, viewport)
 		shot = CFrame.new(shot.Position) * view.follow * shot.Rotation
 		focus = shot.Position + shot.LookVector * (view.anchor - shot.Position).Magnitude
 	end
-	if bite.timeline.deepCatch then
-		return shot, view.fov, focus, view.anchor
-	end
-	local blend = smoothstep((now - startedAt) / settings.EntryBlendTime)
-	if blend >= 1 then
+	if deepCatch or blend >= 1 then
 		return shot, view.fov, focus, view.anchor
 	end
 	return view.from:Lerp(shot, blend), view.fromFov + (view.fov - view.fromFov) * blend,
 		view.fromFocus:Lerp(focus, blend), view.anchor
+end
+
+function FishingCastSequence:_frameLargeStruggle(presentation, shot, viewport, fov, dt)
+	local bite, view, settings = self.bite, self.struggleView, Config.Camera.Struggle
+	local pose, bounds = bite.pendingPose, bite.presentationBounds
+	local body = pose.bodyFrame
+	local progress = smoothstep(pose.elapsed / settings.EntryBlendTime)
+	local center = body:PointToWorldSpace(bite.showcaseCenterOffset * bite.scale)
+	local aim = center:Lerp(bite.lastBaitPosition, 0.18)
+	view.framingAim = (view.framingAim or aim):Lerp(aim, 1 - 0.5 ^ (dt / settings.FramingAimHalfLife))
+
+	-- Recenter inside the existing wall-safe eye position and preserve its shake.
+	local eye = presentation.Position
+	if (view.framingAim - eye).Magnitude > 0.001 then
+		local aimRotation = CFrame.lookAt(eye, view.framingAim, shot.UpVector).Rotation
+		local shake = shot.Rotation:ToObjectSpace(presentation.Rotation)
+		presentation = CFrame.new(eye) * shot.Rotation:Lerp(aimRotation, progress) * shake
+	end
+
+	-- Fit the current oriented bounds in the shaken view. Narrow slowly between swings.
+	local relativeBody = presentation:ToObjectSpace(body)
+	local aspect = math.max(viewport.X, 1) / math.max(viewport.Y, 1)
+	local baitPoint = presentation:PointToObjectSpace(bite.lastBaitPosition)
+	local extent = math.max(math.abs(baitPoint.X) / aspect, math.abs(baitPoint.Y)) / math.max(-baitPoint.Z, 0.01)
+	local low, high = bounds.minimum * bite.scale, bounds.maximum * bite.scale
+	for _, x in { low.X, high.X } do
+		for _, y in { low.Y, high.Y } do
+			for _, z in { low.Z, high.Z } do
+				local corner = relativeBody:PointToWorldSpace(Vector3.new(x, y, z))
+				extent = math.max(extent,
+					math.max(math.abs(corner.X) / aspect, math.abs(corner.Y)) / math.max(-corner.Z, 0.01))
+			end
+		end
+	end
+	local fit = math.clamp(math.deg(2 * math.atan(extent / settings.FramingScreenFraction)), fov, settings.FramingMaxFov)
+	local target = fov + (fit - fov) * progress
+	local previous = view.framingFov or fov
+	view.framingFov = math.max(target, target + (previous - target) * 0.5 ^ (dt / settings.FramingReleaseHalfLife))
+	return presentation, view.framingFov
 end
 
 function FishingCastSequence:_updateCamera(now, dt, camera)
@@ -1826,6 +2272,7 @@ function FishingCastSequence:_updateCamera(now, dt, camera)
 	local shot, fov
 	local focus = self.bait.Position
 	local waterView, fixedWaterView = false, false
+	local fishView = false
 	local struggleAnchor
 	local showcasing = self.bite and (self.bite.timeline.phase == "Lifting" or self.bite.timeline.phase == "Caught")
 	local showcasePullback = 1
@@ -1871,8 +2318,7 @@ function FishingCastSequence:_updateCamera(now, dt, camera)
 		shot, focus = self:_reelCamera(self:_waterTarget(), viewport)
 		fov = Config.Bite.ShowcaseFov
 	elseif showcasing and not self.bite.isEgg then
-		shot, focus, fishSettle = self:_fishLiftCamera(now, self:_waterTarget())
-		fov = Config.Bite.ShowcaseFov
+		shot, focus, fishSettle, fov = self:_fishLiftCamera(now, self:_waterTarget(), viewport)
 	elseif showcasing then
 		local target = self:_waterTarget()
 		local goal, goalFocus = self:_showcaseCamera(target, viewport)
@@ -1891,8 +2337,13 @@ function FishingCastSequence:_updateCamera(now, dt, camera)
 		shot = CFrame.lookAt(position, focus)
 		fov = Config.Bite.ShowcaseFov
 	elseif entranceTime ~= nil then
+		fishView = true
 		waterView = true
 		shot, fov, focus = self:_deepCatchCamera(self.bite.lastBaitPosition, entranceTime, viewport)
+		-- Start the reveal on the frame that actually switches the camera.
+		if self.deepCatchCoverAt and not self.deepCatchRevealAt and entranceTime < Config.Transition.DeepCatch.Reveal then
+			self.deepCatchRevealAt = now
+		end
 	elseif (holdingCatch or struggling) and not self.bite.isEgg then
 		waterView = true
 		shot, fov, focus, struggleAnchor = self:_struggleCamera(now, dt, viewport)
@@ -1901,6 +2352,8 @@ function FishingCastSequence:_updateCamera(now, dt, camera)
 	elseif lockedDive then
 		waterView = true
 		focus = self:_landingPosition(now, self:_waterTarget())
+		local entry = smoothstep((now - lockedDive.enteredAt) / Config.Camera.Dive.EntryBlendTime)
+		focus += lockedDive.entryFocusOffset * (1 - entry)
 		shot = CFrame.new(focus - lockedDive.rotation.LookVector * lockedDive.distance) * lockedDive.rotation
 		fov = lockedDive.fov
 	elseif Config.Camera.FollowFishEnabled
@@ -1941,7 +2394,7 @@ function FishingCastSequence:_updateCamera(now, dt, camera)
 	alpha = TweenService:GetValue(alpha, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
 	local authoredShot = entranceTime ~= nil or struggleAnchor ~= nil or keepEscapeView or lockedDive
 	local diving = not authoredShot and waterView and self.shotMode == "Landing" and self.diveCameraOffset ~= nil
-		and elapsed <= Config.Landing.DiveTime
+		and elapsed <= self.diveTime
 	if authoredShot then
 		self.landingCameraTransition = false
 	elseif diving then
@@ -2017,6 +2470,22 @@ function FishingCastSequence:_updateCamera(now, dt, camera)
 		presentation = shot * motion:Lerp(CFrame.identity, alpha)
 		renderedFov = fov + fovOffset * (1 - alpha)
 	end
+	-- 轨迹镜头和动作冲击共用同一 FOV 输出，避免出手或破水的冲击叠两次。
+	if self.shotMode == "Chase" then
+		renderedFov = fov + self:_flightFovOffset(now)
+	elseif self.shotMode == "Landing" and self.diveFromFov and waterView
+		and (not timeline or timeline.phase == "Settling" or timeline.phase == "Waiting"
+			or (entranceTime ~= nil and not self.deepCatchCoverAt))
+	then
+		renderedFov = self:_diveFov(now, if entranceTime ~= nil then fov else nil)
+		if not entranceTime then
+			local settings = Config.Camera.Dive
+			local amount = entryPulse(now - self.landedAt, settings.EntryImpactAttack, settings.EntryImpactRecovery)
+			presentation *= CFrame.Angles(-math.rad(settings.EntryImpactPitch) * amount, 0, 0)
+		end
+	elseif timeline and timeline.phase == "Lifting" and not self.bite.isEgg then
+		renderedFov = fov + self:_riseFovOffset(now)
+	end
 	if showcasing and self.bite.isEgg and self.bite.presentationRadius then
 		local center = self.bite.showcasePosition or self.bite.lastPosition
 		local radius = if self.bite.timeline.phase == "Caught"
@@ -2028,6 +2497,10 @@ function FishingCastSequence:_updateCamera(now, dt, camera)
 	end
 	if struggleAnchor then
 		presentation = self:_wallSafeStruggleFrame(presentation, struggleAnchor, struggle.WallClearance)
+		local pose = self.bite.pendingPose
+		if struggling and self.struggleView.reframe and pose and pose.bodyFrame then
+			presentation, renderedFov = self:_frameLargeStruggle(presentation, shot, viewport, renderedFov, dt)
+		end
 		-- 出水和空收从最后实际渲染的光轴接入。
 		local distance = math.max(1, (focus - presentation.Position):Dot(presentation.LookVector))
 		focus = presentation.Position + presentation.LookVector * distance
@@ -2040,18 +2513,25 @@ function FishingCastSequence:_updateCamera(now, dt, camera)
 		self.renderedStruggleFocus = if struggleAnchor then focus else nil
 	end
 	camera.CameraType = Enum.CameraType.Scriptable
+	self.renderedFov = renderedFov
 	camera.CFrame, camera.FieldOfView = presentation, renderedFov
 	camera.Focus = CFrame.new(focus)
 	self:_updateDeepCatchSpeedLines(if entranceTime ~= nil then camera else nil)
+	return fishView
 end
 
 function FishingCastSequence:_updatePresentation(now, dt)
 	local meter, settings = self.meter, Config.Meter
 	if self.fixedCast and self.phase == "Preparing" then
 		if self.castPromptText and meter.prompt.Visible then
-			meter.prompt.Text = if UserInputService.PreferredInput == Enum.PreferredInput.Gamepad
-				then "PRESS A TO CAST!"
-				else self.castPromptText
+			local usingGamepad = UserInputService.PreferredInput == Enum.PreferredInput.Gamepad
+			if self.options and self.options.guide then
+				local text = if usingGamepad then "PRESS A NEAR THE TOP" else "CAST NEAR THE TOP"
+				local depth = self.options.guideCastDepth
+				meter.prompt.Text = if depth then string.format("%s  ·  MAX DEPTH %d", text, depth) else text
+			else
+				meter.prompt.Text = if usingGamepad then "PRESS A TO CAST!" else self.castPromptText
+			end
 		end
 		if self.lockedMeterProgress == nil then
 			local startsAt = self.options and self.options.meterStartsAt
@@ -2077,12 +2557,13 @@ function FishingCastSequence:_updatePresentation(now, dt)
 				self:_sound("MeterTick", 0.25, 0.9 + self.meterProgress * 0.5)
 			end
 		end
-		if self.info then
+		if self.info and not self.info.depthCast then
 			self.info:SetCastProgress(self.meterProgress)
 			self.info:SetLuck(self.fullLuck * FishingRoll.GetCastLuckMultiplier(self.meterProgress), now, true)
 		end
 	end
 	if self.info then
+		self:_updateDepthCastDisplay(now)
 		local updateBiteGuide = self.options and self.options.updateBiteGuide
 		local guideVisible = if updateBiteGuide then updateBiteGuide(self) else nil
 		self.info:Update(now, self.bite, guideVisible)
@@ -2162,16 +2643,22 @@ function FishingCastSequence:Update(now: number, dt: number)
 	self:_updateBait(now, dt)
 	self:_updateWaitingPromptSize()
 	if self.catchMeter then
-		local visible = canTapCatch(self.bite)
-		local progress = self.catchProgress or 0
-		if visible and progress < 1 and self.catchProgressAt then
-			local hasAcceptedTap = self.bite.timeline.phase == "Struggling"
-			progress = Config.GetCatchProgress(progress, self.catchProgressAt, Workspace:GetServerTimeNow(), hasAcceptedTap)
-			if progress == 0 and not self.hookPending then
+		local bite = self.bite
+		local visible = canTapCatch(bite) == true
+		local progress, prompt = self.catchProgress or 0, "Hook"
+		if visible and self.catchHookedAt then
+			self:_presentCatchHook(bite)
+			local elapsed = Workspace:GetServerTimeNow() - self.catchHookedAt
+			local progressAt = self.catchProgressAt - self.catchHookedAt
+			if progress < 1 then
+				progress = Config.GetCatchProgress(progress, progressAt, elapsed, self.catchSurges)
+			end
+			if (progress == 0 or elapsed >= Config.DeepCatch.FightTime) and not self.hookPending then
 				self.catchLookupNeeded = true
 			end
+			prompt = if Config.IsCatchSurgeWarning(elapsed, self.catchSurges) then "Surge" else "Reel"
 		end
-		self.catchMeter:Update(visible == true, progress)
+		self.catchMeter:Update(visible, progress, now, prompt)
 	end
 	local exit = self.hookExit
 	if exit and (if exit.at then now >= exit.at else self.bite:CanReturn(now)) then
@@ -2194,25 +2681,26 @@ function FishingCastSequence:Update(now: number, dt: number)
 	for _, bar in ipairs(self.bars) do
 		bar.Size = UDim2.fromScale(1, self.barAmount * 0.11)
 	end
-	local caughtBodyFrame
+	local caughtBodyFrame, fishView
 	if self.phase == "Caught" and self.options.presentCaught then
 		self:_updateDeepCatchSpeedLines(nil)
 		caughtBodyFrame = self.options.presentCaught(self.bite, now, Workspace.CurrentCamera)
 	else
-		self:_updateCamera(now, dt)
+		fishView = self:_updateCamera(now, dt)
 	end
-	if self.castProfile and self.castProfile.Id == "Godlike" then
-		self.characterVFX:UpdateTrails(now, Workspace.CurrentCamera.CFrame, self.bait.Position)
+	if self.fishAudio then
+		local phase = self.phase
+		local canFade = phase == "Bite" or phase == "Struggling" or phase == "Lifting" or phase == "Caught"
+		self.fishAudio:UpdateFishView(fishView == true, canFade, now)
 	end
 	if self.bite then
 		self.bite:Present(Workspace.CurrentCamera.CFrame.Position, caughtBodyFrame)
 	end
-	if self.catchMeter then
-		local timeline = self.bite and self.bite.timeline
-		local elapsed = if timeline and timeline.deepCatch and timeline.phase == "Bite" then now - timeline.startedAt else nil
-		local approaching = timeline and timeline.deepCatch and timeline.phase == "Approaching"
-		self.catchMeter:ShowBitePrompt(elapsed, Workspace.CurrentCamera, self.bait,
-			self.bite and self.bite.lastMouthPosition, approaching)
+	-- Present 提交本帧的鱼饵位置，特效和拖尾从最终姿态取样。
+	self:_updateDiveEffects(now, Workspace.CurrentCamera)
+	self:_updateWaitingLight(now, Workspace.CurrentCamera)
+	if self.castProfile and self.castProfile.Id == "Godlike" then
+		self.characterVFX:UpdateTrails(now, Workspace.CurrentCamera.CFrame, self.bait.Position)
 	end
 	if caughtBodyFrame then
 		self.line.Enabled = false
@@ -2226,7 +2714,16 @@ function FishingCastSequence:Destroy(keepFail)
 		return
 	end
 	self.destroyed = true
+	for _, connection in self.meterLayoutConnections or {} do
+		connection:Disconnect()
+	end
+	WaterEffects.ClearBaitBubbles(self)
+	WaterEffects.ClearWaitingLight(self)
 	self:_updateDeepCatchSpeedLines(nil)
+	if self.diveColor then
+		self.diveColor:Destroy()
+		self.diveColor = nil
+	end
 	if self.castFeedback then
 		self.castFeedback.Destroy(self)
 	end

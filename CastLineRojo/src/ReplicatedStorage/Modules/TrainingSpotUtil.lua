@@ -2,18 +2,47 @@ local FishingSpotUtil = require(script.Parent.FishingSpotUtil)
 local PlotWorkspaceUtil = require(script.Parent.PlotWorkspaceUtil)
 local Config = require(script.Parent.TrainingConfig)
 local Spot = {}
+local STANCE_OFFSET = 1
 
-local function towardGround(plot, position)
+function Spot.TowardGround(plot, position)
 	local ground = plot:FindFirstChild("Ground")
 	local direction = if ground then ground.Position - position else Vector3.zAxis
 	direction = Vector3.new(direction.X, 0, direction.Z)
 	return if direction.Magnitude < 0.01 then Vector3.zAxis else direction.Unit
 end
 
+function Spot.TowardGroundEdge(plot, position)
+	local ground = plot:FindFirstChild("Ground")
+	if not ground or not ground:IsA("BasePart") then
+		return nil
+	end
+
+	local frame = ground.CFrame
+	local point = frame:PointToObjectSpace(position)
+	local half = ground.Size * 0.5
+	local edgeX = if point.X < 0 then -half.X else half.X
+	local edgeZ = if point.Z < 0 then -half.Z else half.Z
+	local deltaX = edgeX - point.X
+	local deltaZ = edgeZ - point.Z
+	-- Distance to each finite edge includes any overhang past its endpoint.
+	local overhangX = math.max(math.abs(point.X) - half.X, 0)
+	local overhangZ = math.max(math.abs(point.Z) - half.Z, 0)
+	local distanceX = deltaX * deltaX + overhangZ * overhangZ
+	local distanceZ = deltaZ * deltaZ + overhangX * overhangX
+
+	local alongX = distanceX <= distanceZ
+	local delta = if alongX then deltaX else deltaZ
+	local edge = if alongX then edgeX else edgeZ
+	local axis = if alongX then frame.RightVector else -frame.LookVector
+	local direction = Vector3.new(axis.X, 0, axis.Z)
+	local sign = if delta == 0 then -math.sign(edge) else math.sign(delta)
+	return if direction.Magnitude < 0.01 then nil else direction.Unit * sign
+end
+
 local function horizontalForward(plot, frame)
 	local forward = frame.LookVector
 	local direction = Vector3.new(forward.X, 0, forward.Z)
-	return if direction.Magnitude < 0.01 then towardGround(plot, frame.Position) else direction.Unit
+	return if direction.Magnitude < 0.01 then Spot.TowardGround(plot, frame.Position) else direction.Unit
 end
 
 function Spot.MarkerCFrame(plot)
@@ -49,6 +78,10 @@ function Spot.SpawnCFrame(plot, character)
 		return nil
 	end
 	local position = anchor.Position + Vector3.yAxis * (FishingSpotUtil.GetFootHeight(root, humanoid) + 0.1)
+	local towardEdge = Spot.TowardGroundEdge(plot, anchor.Position)
+	if towardEdge then
+		position -= towardEdge * STANCE_OFFSET
+	end
 	local direction = horizontalForward(plot, anchor.CFrame)
 	return CFrame.lookAt(position, position + direction)
 end
@@ -83,7 +116,7 @@ function Spot.ExitCFrame(plot, character)
 		local position = exitFrame.Position + Vector3.yAxis * (footHeight + 0.1)
 		return CFrame.lookAt(position, position + horizontalForward(plot, exitFrame))
 	end
-	local outward = -towardGround(plot, anchor.Position)
+	local outward = -Spot.TowardGround(plot, anchor.Position)
 	local localDirection = anchor.CFrame:VectorToObjectSpace(outward)
 	local size = anchor.Size
 	local extent = math.abs(localDirection.X) * size.X / 2

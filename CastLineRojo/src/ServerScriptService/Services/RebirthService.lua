@@ -33,7 +33,7 @@ function RebirthService:Rebirth(player: Player): string
 
     -- local canAfford = profile.Data.Wins >= cost
     local canAfford = profile.Data.Strength >= cost
-    if not canAfford then return "Not enough strength!" end
+    if not canAfford then return "Not enough Power!" end
 
     PlayerDataService:AdjustRebirths(player, 1)
     PlayerDataService:AdjustStrength(player, -profile.Data.Strength)

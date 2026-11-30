@@ -5,7 +5,7 @@ local function loadSource(path, environment)
 	return assert(load(source, path, "t", environment or getfenv()))()
 end
 local root = "src/ReplicatedStorage/Modules/"
-local function new(deepCatch)
+local function new(deepCatch, enablePets)
 	local h = {
 		now = 100,
 		sample = 0.5,
@@ -134,6 +134,8 @@ local function new(deepCatch)
 			Index = i,
 			DefaultWeight = i,
 			RollWeight = 1,
+			Zone = if i <= 10 then "Zone_1" elseif i <= 20 then "Zone_2" else "Zone_3",
+			ZoneRank = (i - 1) % 10 + 1,
 			LuckExponent = i,
 		}
 	end
@@ -147,6 +149,9 @@ local function new(deepCatch)
 		config.GetDeepCatchEntrance = function() return nil end
 	end
 	local petConfig = loadSource(root .. "PetFeatureConfig.lua")
+	if enablePets then
+		petConfig.Enabled = true
+	end
 	h.roll = loadSource(
 		root .. "FishingRoll.lua",
 		setmetatable({
@@ -171,6 +176,9 @@ local function new(deepCatch)
 		GetFish = function()
 			return {}
 		end,
+		GetEgg = function()
+			return {}
+		end,
 		GetBait = function()
 			return { Size = vector(1, 2, 3) }
 		end,
@@ -185,6 +193,14 @@ local function new(deepCatch)
 		FishingRoll = h.roll,
 		FishingProgression = h.progression,
 		FishingBaitConfig = h.baitConfig,
+		FishingDepth = loadSource(root .. "FishingDepth.lua"),
+		FishingZoneRoll = loadSource(root .. "FishingZoneRoll.lua"),
+		BaitInventory = {
+			Reconcile = function(data)
+				return data.EquippedBaitId or "Bait_101"
+			end,
+			GetAsset = h.assets.GetBait,
+		},
 		FishingBiteSequence = {
 			GetBiteWindow = function(_, size, _, ready, _, _, _, fish, _, _, weight, entrance)
 				h.biteSize = size
@@ -215,10 +231,13 @@ local function new(deepCatch)
 		)
 	)
 	h.fishingSpot = modules.FishingSpotUtil
+	h.zoneRoll = modules.FishingZoneRoll
 	local data = {
 		FishesData = h.fishes,
+		EggsData = { Egg_Test = { EggId = "Egg_Test", Model = "TestEgg", DefaultWeight = 1, RollWeight = 1 } },
 		BaitsData = h.baits,
 		RodsData = h.rods,
+		ZonesData = loadSource("src/ReplicatedFirst/Data/ZonesData.lua"),
 		TrainingLevelsData = loadSource("src/ReplicatedFirst/Data/TrainingLevelsData.lua"),
 		MutationsData = loadSource("src/ReplicatedFirst/Data/MutationsData.lua"),
 	}
@@ -266,6 +285,20 @@ local function new(deepCatch)
 		},
 		Players = { PlayerAdded = signal(), PlayerRemoving = h.playerRemoving, GetPlayers = function() return { h.player } end },
 		Workspace = {
+			GetAttribute = function(self, name)
+				return self[name]
+			end,
+			FindFirstChild = function(_, name)
+				if name == "RoundPondPrototype" then
+					return { FindFirstChild = function(_, child)
+						if child == "DiveZones" then
+							return { GetAttribute = function(_, key)
+								if key == "TopY" then return 770.614 end
+							end }
+						end
+					end }
+				end
+			end,
 			GetServerTimeNow = function()
 				return h.now
 			end,
@@ -335,11 +368,19 @@ local function new(deepCatch)
 				return services[name]
 			end,
 		},
+		workspace = services.Workspace,
 		require = function(v)
 			return v
 		end,
 		Random = {
-			new = function()
+			new = function(seed)
+				if seed ~= nil then
+					return {
+						NextNumber = function(_, minimum, maximum)
+							return minimum + (maximum - minimum) * (h.surgeSample or 0.5)
+						end,
+					}
+				end
 				return h.rng
 			end,
 		},
@@ -441,14 +482,17 @@ local function new(deepCatch)
 	function h.reload()
 		h.service = loadSource("src/ServerScriptService/Services/FishingService.lua", h.env)
 		h.client = h.service.Client
-		local selectBait = h.client.SelectBait
-		function h.client:SelectBait(player, token, bait, purchaseOnSelect)
-			local result = selectBait(self, player, token, bait, purchaseOnSelect)
-			if result.ok then
-				h.meterStartsAt = result.meterStartsAt
+		local function captureBegin(method)
+			return function(self, ...)
+				local result = method(self, ...)
+				if result.ok then
+					h.meterStartsAt = result.meterStartsAt
+				end
+				return result
 			end
-			return result
 		end
+		h.client.Begin = captureBegin(h.client.Begin)
+		h.client.JoinEvent = captureBegin(h.client.JoinEvent)
 	end
 	function h.presentation()
 		return modules.FishingObserverState.Decode(h.player.Character:GetAttribute(modules.FishingObserverState.Attribute))
@@ -472,15 +516,11 @@ local function new(deepCatch)
 	end
 	h.reload()
 	function h.begin(bait)
-		local r = h.client:Begin(h.player)
-		assert(r.ok, r.message)
-		h.token = r.token
-		h.beginResult = r
-		if bait then
-			local s = h.client:SelectBait(h.player, h.token, bait)
-			assert(s.ok, s.message)
-		end
-		return r
+		h.profile.Data.EquippedBaitId = if bait == nil or bait == "NONE" then "Bait_101" else bait
+		local result = h.client:Begin(h.player)
+		assert(result.ok, result.message)
+		h.token, h.beginResult = result.token, result
+		return result
 	end
 	function h.castAt(progress)
 		local meter = config.Meter

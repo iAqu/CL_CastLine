@@ -181,6 +181,7 @@ local PLOT_RUNTIME_MARKERS = {
     TrainingExitAnchor = true,
     TrainingUpgradeAnchor = true,
     RodShopAnchor = true,
+    BaitShopAnchor = true,
 }
 
 local function hidePlotRuntimeMarkers(plot: Instance)

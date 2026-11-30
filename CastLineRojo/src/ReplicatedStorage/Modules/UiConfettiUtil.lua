@@ -1,3 +1,4 @@
+local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 
 local UiConfettiUtil = {}
@@ -6,6 +7,7 @@ local CELEBRATION_GRAVITY = Vector2.new(0, 0.28)
 local SIDE_CANNONS_GRAVITY = Vector2.new(0, 1.128)
 local SIDE_CANNONS_INTERVAL = 0.18
 local DEFAULT_ZINDEX = 1000
+local SIZE_REFERENCE = 720
 
 local CONFETTI_COLORS = {
 	Color3.fromRGB(255, 65, 65),
@@ -18,6 +20,7 @@ local CONFETTI_COLORS = {
 
 local nextParticleId = 0
 local layers = {}
+local overlay
 
 local CELEBRATION_SEQUENCE = {
 	{ delay = 0, apply = function(emit)
@@ -99,36 +102,129 @@ local function createConfettiPiece(minX, maxX, minY, maxY, minVelocity, maxVeloc
 	}
 end
 
-local function getOrCreateLayer(parentGui)
-	local existingLayer = layers[parentGui]
-	if existingLayer and existingLayer.container.Parent then
-		return existingLayer
+local function getOverlay(playerGui)
+	if overlay and overlay.Parent == playerGui then
+		return overlay
 	end
 
-	local container = parentGui:FindFirstChild("ConfettiLayer")
-	if not container then
-		container = Instance.new("Frame")
-		container.Name = "ConfettiLayer"
-		container.Size = UDim2.fromScale(1, 1)
-		container.BackgroundTransparency = 1
-		container.ClipsDescendants = true
-		container.BorderSizePixel = 0
-		container.ZIndex = DEFAULT_ZINDEX
-		container.Parent = parentGui
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "ConfettiGui"
+	gui.DisplayOrder = 9000
+	gui.ScreenInsets = Enum.ScreenInsets.None
+	gui.ClipToDeviceSafeArea = false
+	gui.ResetOnSpawn = false
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	overlay = gui
+	gui.Parent = playerGui
+	return gui
+end
+
+function UiConfettiUtil.isOverlay(gui)
+	return overlay ~= nil and gui == overlay
+end
+
+function UiConfettiUtil.findCanvas(source)
+	local layer = layers[source]
+	if layer and overlay and overlay.Parent and layer.container.Parent == overlay then
+		return layer.container
+	end
+	return nil
+end
+
+local function disposeLayer(source, layer)
+	if layers[source] ~= layer then
+		return
+	end
+	layers[source] = nil
+	layer.sequenceToken += 1
+	if layer.heartbeatConn then
+		layer.heartbeatConn:Disconnect()
+		layer.heartbeatConn = nil
+	end
+	for _, connection in layer.connections do
+		connection:Disconnect()
+	end
+	table.clear(layer.activeParticles)
+	table.clear(layer.frameById)
+	table.clear(layer.framePool)
+end
+
+local function getOrCreateLayer(source)
+	local player = Players.LocalPlayer
+	local playerGui = player and player:FindFirstChildOfClass("PlayerGui")
+	if not (source and playerGui and source:IsDescendantOf(playerGui)) then
+		return nil
+	end
+	if UiConfettiUtil.findCanvas(source) then
+		return layers[source]
+	end
+	UiConfettiUtil.clear(source)
+
+	local visibility = {}
+	local ancestor = source
+	while ancestor ~= playerGui do
+		local property = if ancestor:IsA("ScreenGui") then "Enabled" elseif ancestor:IsA("GuiObject") then "Visible" else nil
+		if property then
+			if not ancestor[property] then
+				return nil
+			end
+			visibility[ancestor] = property
+		end
+		ancestor = ancestor.Parent
 	end
 
+	local container = Instance.new("Frame")
+	container.Name = "ConfettiLayer"
+	container.Size = UDim2.fromScale(1, 1)
+	container.BackgroundTransparency = 1
+	container.ClipsDescendants = true
+	container.BorderSizePixel = 0
+	container.Active = false
+	container.Selectable = false
+	container.ZIndex = DEFAULT_ZINDEX
+	container.Parent = getOverlay(playerGui)
 	local layer = {
 		container = container,
-		activeParticles = existingLayer and existingLayer.activeParticles or {},
-		frameById = existingLayer and existingLayer.frameById or {},
-		framePool = existingLayer and existingLayer.framePool or {},
-		sequenceToken = existingLayer and existingLayer.sequenceToken or 0,
-		heartbeatConn = existingLayer and existingLayer.heartbeatConn or nil,
+		activeParticles = {},
+		frameById = {},
+		framePool = {},
+		connections = {},
+		sequenceToken = 0,
 		gravity = CELEBRATION_GRAVITY,
 		zIndex = DEFAULT_ZINDEX,
 	}
-	layers[parentGui] = layer
+	layers[source] = layer
+	table.insert(layer.connections, source.AncestryChanged:Connect(function()
+		if layers[source] == layer then
+			UiConfettiUtil.clear(source)
+		end
+	end))
+	table.insert(layer.connections, container.Destroying:Connect(function()
+		disposeLayer(source, layer)
+	end))
+	for instance, property in visibility do
+		table.insert(layer.connections, instance:GetPropertyChangedSignal(property):Connect(function()
+			if layers[source] == layer and not instance[property] then
+				UiConfettiUtil.clear(source)
+			end
+		end))
+	end
 	return layer
+end
+
+function UiConfettiUtil.getCanvas(source)
+	local layer = getOrCreateLayer(source)
+	return layer and layer.container
+end
+
+function UiConfettiUtil.setPieceSize(piece, baseSize)
+	local aspect = piece:FindFirstChildOfClass("UIAspectRatioConstraint") or Instance.new("UIAspectRatioConstraint")
+	aspect.AspectType = Enum.AspectType.FitWithinMaxSize
+	aspect.AspectRatio = baseSize.X / baseSize.Y
+	aspect.Parent = piece
+	piece.Size = UDim2.fromScale(baseSize.X / SIZE_REFERENCE, baseSize.Y / SIZE_REFERENCE)
+	piece.Active = false
+	piece.Selectable = false
 end
 
 local function acquireFrame(layer)
@@ -166,6 +262,7 @@ local function syncParticleFrame(layer, particle)
 	local frame = layer.frameById[particle.id]
 	if not frame then
 		frame = acquireFrame(layer)
+		UiConfettiUtil.setPieceSize(frame, particle.size)
 		layer.frameById[particle.id] = frame
 	end
 
@@ -177,7 +274,6 @@ local function syncParticleFrame(layer, particle)
 
 	frame.ZIndex = layer.zIndex
 	frame.Position = UDim2.fromScale(particle.position.X, particle.position.Y)
-	frame.Size = UDim2.fromOffset(particle.size.X, particle.size.Y)
 	frame.Rotation = particle.rotation
 	frame.BackgroundColor3 = particle.color
 	frame.BackgroundTransparency = transparency
@@ -327,7 +423,7 @@ end
 
 function UiConfettiUtil.startSideCannons(parentGui)
 	local layer = getOrCreateLayer(parentGui)
-	if layer.sideCannonsElapsed then
+	if not layer or layer.sideCannonsElapsed then
 		return
 	end
 	layer.sideCannonsElapsed = 0
@@ -341,16 +437,8 @@ function UiConfettiUtil.clear(parentGui)
 	if not layer then
 		return
 	end
-	layers[parentGui] = nil
-	layer.sequenceToken = layer.sequenceToken + 1
-	if layer.heartbeatConn then
-		layer.heartbeatConn:Disconnect()
-		layer.heartbeatConn = nil
-	end
+	disposeLayer(parentGui, layer)
 	layer.container:Destroy()
-	table.clear(layer.activeParticles)
-	table.clear(layer.frameById)
-	table.clear(layer.framePool)
 end
 
 function UiConfettiUtil.play(parentGui, preset, options)
@@ -361,6 +449,9 @@ function UiConfettiUtil.play(parentGui, preset, options)
 	preset = preset or "celebration"
 
 	local layer = getOrCreateLayer(parentGui)
+	if not layer then
+		return
+	end
 	local startDelay = options and options.startDelay or 0
 	layer.zIndex = options and options.zIndex or DEFAULT_ZINDEX
 	layer.container.ZIndex = layer.zIndex

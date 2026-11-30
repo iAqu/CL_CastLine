@@ -1,7 +1,7 @@
 return {
     Name = "adjustPlayerStrength";
     Aliases  = {"aPS"};
-    Description = "Adjust Player‘s Strength";
+    Description = "Set the player's fishing Power with their current rod equipped.";
     Group = "Admin";
     Args = {
         {
@@ -12,8 +12,8 @@ return {
         },
         {
             Type = "number";
-            Name = "Amount of Strength";
-            Description = "The amount of strength you want to adjust of a player";
+            Name = "Power";
+            Description = "The new fishing Power";
             -- Optional = true;
         }
     }

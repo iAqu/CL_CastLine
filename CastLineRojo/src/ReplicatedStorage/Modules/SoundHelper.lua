@@ -77,6 +77,19 @@ function SoundHelper.PlaySound(sound: Sound, parentPart: Instance?, delay: numbe
     return soundClone
 end
 
+function SoundHelper.PlayPurchaseSuccess()
+    SoundHelper.PlaySound(Constants.SoundRes.GUI_PURCHASE_SUCCESS)
+end
+
+function SoundHelper.PlayCashRegister()
+    local sounds = ReplicatedStorage:FindFirstChild("Sound")
+    local cashSounds = sounds and sounds:FindFirstChild("CollectCash")
+    local sound = cashSounds and cashSounds:FindFirstChild("CashRegister")
+    if sound and sound:IsA("Sound") then
+        SoundHelper.PlaySound(sound)
+    end
+end
+
 function SoundHelper.PlayRandomSoundInFolder(folder: Folder, parentPart: Part?, delay: number?, maxSameSound: number?)
     local playerData = PlayerDataController:GetData()
     if not playerData then warn("No player data found!") return end

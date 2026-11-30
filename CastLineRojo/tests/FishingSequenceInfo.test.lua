@@ -104,18 +104,28 @@ local Info = assert(load(read(prefix .. "FishingSequenceInfo.lua"), "FishingSequ
 	require = function(value) return value end,
 	Color3 = harness.colors,
 	ColorSequence = { new = function(first, last) return { first, last } end },
-	UDim2 = { fromScale = size },
+	UDim2 = { fromScale = size, new = function(x, _, y) return size(x, y) end },
+	Vector2 = { new = size },
 }, { __index = getfenv() })))()
 
 local function node(name, class, children)
 	local object = { Name = name, Visible = true, children = children or {}, Color = "original gradient", Scale = 1 }
 	object.Text, object.TextColor3, object.TextTransparency = "original text", "original color", 0
+	object.TextStrokeTransparency, object.Transparency = 1, 0
 	object.Size, object.BackgroundTransparency = size(0.9, 1.1), 0.9
 	function object:IsA(expected)
 		return expected == class or expected == "GuiObject" and (class == "Frame" or class == "TextLabel")
 	end
 	function object:FindFirstChild(key)
 		return self.children[key]
+	end
+	function object:FindFirstChildOfClass(className)
+		for _, child in self.children do
+			if child:IsA(className) then
+				return child
+			end
+		end
+		return nil
 	end
 	function object:GetFullName()
 		return self.Name
@@ -133,7 +143,8 @@ local function node(name, class, children)
 end
 local function cloneLuck()
 	local root = node("LuckMeter", "Frame")
-	root.Glow, root.Word = node("Glow", "Frame"), node("Word", "Frame")
+	root.Glow, root.Word = node("Glow", "Frame"), node("Word", "TextLabel")
+	root.children.Word, root.Word.Parent = root.Word, root
 	local value = node("Value", "TextLabel")
 	value.Size = size({ Scale = 1, Offset = 0 }, { Scale = 1, Offset = 0 })
 	value.AbsoluteSize, value.TextBounds = size(200, 80), size(160, 60)
@@ -169,7 +180,7 @@ local function assertMutation(info, expected)
 	assert(not legacy.Visible and legacy.Text == "original text" and legacy.TextColor3 == "original color",
 		"Keep the unused legacy label hidden and unchanged")
 end
-local function fixture(reuseScale, rarityVisible, tutorial)
+local function fixture(reuseScale, rarityVisible, tutorial, depthCast, reuseZone)
 	local name = row("Name")
 	local nameLabel = harness.newInstance("TextLabel")
 	nameLabel.Name, nameLabel.Text = "Label", "original text"
@@ -202,10 +213,23 @@ local function fixture(reuseScale, rarityVisible, tutorial)
 		}),
 	})
 	gui.AbsoluteSize = size(1920, 1080)
-	gui.children.LuckMeter.Position = size(0, 0)
-	gui.children.LuckMeter.Clone = cloneLuck
+	local luck = gui.children.LuckMeter
+	luck.Position, luck.Clone = size(0, 0), cloneLuck
+	if depthCast then
+		local word = node("Word", "TextLabel")
+		word.Parent, luck.children.Word = luck, word
+		function word:Clone()
+			return node("Word", "TextLabel", { TextStroke = node("TextStroke", "UIStroke") })
+		end
+		luck.AnchorPoint = size(0.5, 0.5)
+		luck.Size = size({ Scale = 0.34, Offset = 0 }, { Scale = 0.12, Offset = 0 })
+	end
+	if reuseZone then
+		local label = node("ZoneName", "TextLabel", { TextStroke = node("TextStroke", "UIStroke") })
+		label.Visible, label.Parent, gui.children.ZoneName = false, gui, label
+	end
 	local owner = { originals = {}, createdScales = {}, sounds = {}, attempts = {}, enabled = true, phase = "Preparing" }
-	owner.options = { tutorial = tutorial }
+	owner.options = { tutorial = tutorial, depthCast = depthCast }
 	owner.celebrations = {}
 	function owner:_celebrateCatch(bite)
 		assert(not gui.children.LuckMeter.Visible and gui.children.RevealInfo.Visible,
@@ -219,6 +243,8 @@ local function fixture(reuseScale, rarityVisible, tutorial)
 		value.children.UIScale = scale
 	end
 	gui.children.RevealInfo.children.Rarity.Visible = rarityVisible == true
+	gui.children.RevealInfo.children.Rarity.LayoutOrder = 4
+	gui.children.RevealInfo.children.Income.LayoutOrder = 6
 	gui.children.RevealInfo.children.Weight.Visible = false
 	function owner:_save(instance, properties)
 		for _, property in properties do
@@ -242,7 +268,65 @@ local function fixture(reuseScale, rarityVisible, tutorial)
 			table.insert(self.sounds, { name = name, pitch = pitch })
 		end
 	end
-	return Info.new(gui, owner, 3.25, 10), owner
+	return Info.new(gui, owner, 3.25, 10), owner, gui
+end
+
+do
+	local shallows = { ZoneId = "Zone_1", DisplayName = "Shallows" }
+	local reef = { ZoneId = "Zone_2", DisplayName = "Coral Reef" }
+	local info, owner, gui = fixture(false, false, false, true, true)
+	local label = gui.children.ZoneName
+	for _, phase in { "Preparing", "Casting" } do
+		owner.phase = phase
+		info:Update(10)
+		assert(not info.luck.Visible and not label.Visible and #owner.sounds == 0, "Hide both displays and stay quiet during " .. phase)
+	end
+	owner.phase = "Flying"
+	info:SetDepthCastDisplay(1, shallows)
+	info:Update(11)
+	assert(info.luck.Visible and label.Visible and label.Text == "Shallows" and info.value.Text == "1.00X",
+		"Show the initial zone and multiplier on release")
+	assert(info.scale.Scale > info.baseScale, "A 1X cast still gets the release pulse")
+	local shallowColor, shallowStroke = label.TextColor3, label.children.TextStroke.Color
+
+	owner.phase = "Waiting"
+	info:SetDepthCastDisplay(3.5, reef)
+	info:Update(12)
+	assert(label.Text == "Coral Reef" and info.value.Text == "3.50X", "Update the zone and multiplier during the dive")
+	assert(label.TextColor3 ~= shallowColor and label.children.TextStroke.Color ~= shallowStroke,
+		"Update both the text and its stroke on a zone change")
+	assert(info.depthZoneScale.Scale > info.depthZoneBaseScale, "Changing depth zones should animate the label")
+
+	info:SetDepthCastDisplay(5, reef, 13)
+	info:Update(13.75)
+	assert(info.value.Text == "5.00X" and label.Text == "Coral Reef" and label.TextTransparency == 0,
+		"Hold the authoritative multiplier and zone for 0.75 seconds")
+	info:Update(13.875)
+	assert(info.luck.Visible and label.Visible and math.abs(label.TextTransparency - 0.5) < 1e-6,
+		"Fade both displays over the following quarter second")
+	info:Update(14)
+	assert(not info.luck.Visible and not label.Visible and info.value.TextTransparency == 0,
+		"Hide the displays and restore the meter opacity for the catch overlay")
+	info:Destroy()
+	for _, original in owner.originals do
+		original.instance[original.property] = original.value
+	end
+	assert(label.Parent == gui and label.Text == "original text" and not label.Visible, "Restore the preset zone label")
+
+	info, owner = fixture(false, false, false, true)
+	label = info.depthZoneLabel
+	assert(not label.Visible and label.Name == "ZoneName", "Create a hidden label when the preset has none")
+	owner.phase = "Flying"
+	info:SetDepthCastDisplay(1, shallows)
+	info:Update(15)
+	assert(info.luck.Visible and label.Visible and label.Text == "Shallows" and info.value.Text == "1.00X",
+		"Restart from shallow water on the next cast")
+	owner.phase = "Waiting"
+	info:Update(15.1, { timeline = { phase = "Bite" } })
+	info:Update(15.2)
+	assert(not info.luck.Visible and not label.Visible, "Handoff is permanent for the current cast")
+	info:Destroy()
+	assert(label.Parent == nil, "Remove a generated label when the cast ends")
 end
 
 do
@@ -653,6 +737,56 @@ for _, case in {
 	local impact = owner.sounds[#owner.sounds]
 	assert(#owner.sounds == soundsBeforeReveal + 1 and impact.name == "CatchRevealImpact"
 		and impact.pitch == config.Sounds.CatchRevealImpact.Pitch, "Use the fish rarity for the reveal sound")
+	info:Destroy()
+end
+
+do
+	local originalFormatter = modules.NumberUtil.FormatNumberWithComma
+	modules.NumberUtil.FormatNumberWithComma = function(value)
+		assert(value == 6667)
+		return "6,667"
+	end
+	local info = fixture()
+	local bite = {
+		catchChanceDenominator = 6667,
+		fishConfig = item,
+		catchWeight = 10,
+		timeline = { phase = "Caught", startedAt = 20, struggleTime = 3 },
+	}
+	info:Update(20, bite)
+	assert(info.chance.value.Text == "1 in 6,667")
+	local large = table.clone(bite)
+	large.catchChanceDenominator = 1_234_567_890_123
+	info:Update(21, large)
+	assert(info.chance.value.Text == "1 in 1.23e+12")
+	info:Destroy()
+	modules.NumberUtil.FormatNumberWithComma = originalFormatter
+end
+
+do
+	local info = fixture()
+	local bite = {
+		catchChanceDenominator = 100,
+		revealChanceDenominator = 482,
+		castCatchProbability = 0.01,
+		fishConfig = item,
+		catchWeight = 10,
+		timeline = { phase = "Lifting", startedAt = 20, struggleTime = 3,
+			liftTiming = { landAt = 1.5, riseEnd = 0.4 } },
+	}
+	info:Update(21, bite)
+	assert(info.chance.root.Visible and info.chance.root:FindFirstChild("Word") == nil)
+	assert(not info.reveal.Visible and not info.rarityRow.Visible)
+	info:Update(21.5, bite)
+	assert(info.chance.value.Text == "1 in 482")
+	assert(info.reveal.Visible and not info.rarityRow.Visible)
+	assert(info.rarityRow.LayoutOrder == 4 and info.rarityRow.children.Label.Text == "original text")
+
+	local event = table.clone(bite)
+	event.revealChanceDenominator, event.castCatchProbability = nil, nil
+	info:Update(22, event)
+	assert(info.chance.value.Text == "1 in 100")
+	assert(not info.rarityRow.Visible)
 	info:Destroy()
 end
 

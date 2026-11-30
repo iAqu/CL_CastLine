@@ -2,8 +2,8 @@ local RodShopZone = {}
 
 RodShopZone.ExitMargin = 2
 
-function RodShopZone.GetAnchor(plot: Instance?): BasePart?
-	local anchor = plot and plot:FindFirstChild("RodShopAnchor")
+function RodShopZone.GetAnchor(plot: Instance?, name: string?): BasePart?
+	local anchor = plot and plot:FindFirstChild(name or "RodShopAnchor")
 	return if anchor and anchor:IsA("BasePart") then anchor else nil
 end
 

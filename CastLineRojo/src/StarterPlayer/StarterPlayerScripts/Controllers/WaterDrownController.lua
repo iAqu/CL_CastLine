@@ -16,6 +16,8 @@ local DROWN_STARTED_AT_ATTRIBUTE = "WaterDrownStartedAt"
 local WARNING_GUI_NAME = "SeaDigWaterDrownWarning"
 local DEFAULT_DEATH_SOUND_ID = "rbxasset://sounds/uuhhh.wav"
 local DEFAULT_DEATH_SOUND_VOLUME = 0.5
+local BUBBLE_DISTANCE = 3
+local BUBBLE_HALF_DEPTH = 0.5
 
 local localPlayer = Players.LocalPlayer
 
@@ -27,10 +29,14 @@ local WaterDrownController = Knit.CreateController {
 	_UnderwaterPreset = nil,
 	_SurfaceLighting = nil,
 	_UnderwaterLighting = nil,
+	_SurfaceAtmosphere = nil,
 	_Underwater = false,
+	_BubbleVFX = nil,
+	_WarnedMissingBubbleVFX = false,
 	_EffectTween = nil,
 	_BlurTween = nil,
 	_LightingTween = nil,
+	_AtmosphereTween = nil,
 	_WarningFrame = nil,
 	_PendingDroppedItemCount = 0,
 }
@@ -56,6 +62,17 @@ local function colorProperties(color: ColorCorrectionEffect)
 		Brightness = color.Brightness,
 		Contrast = color.Contrast,
 		Saturation = color.Saturation,
+	}
+end
+
+local function atmosphereProperties(atmosphere: Atmosphere)
+	return {
+		Color = atmosphere.Color,
+		Decay = atmosphere.Decay,
+		Density = atmosphere.Density,
+		Glare = atmosphere.Glare,
+		Haze = atmosphere.Haze,
+		Offset = atmosphere.Offset,
 	}
 end
 
@@ -159,18 +176,63 @@ function WaterDrownController:_tweenLighting(underwater: boolean)
 	tween:Play()
 end
 
+function WaterDrownController:_tweenAtmosphere(underwater: boolean)
+	local atmosphere = Lighting:FindFirstChild("Atmosphere")
+	local surface = self._SurfaceAtmosphere
+	if not atmosphere or not atmosphere:IsA("Atmosphere") then
+		return
+	end
+
+	local target
+	if underwater then
+		local folder = Lighting:FindFirstChild("Underwater")
+		local preset = folder and folder:FindFirstChild("UnderwaterAtmosphere")
+		if not preset or not preset:IsA("Atmosphere") then
+			return
+		end
+		if not surface or surface.Instance ~= atmosphere then
+			self._SurfaceAtmosphere = { Instance = atmosphere, Properties = atmosphereProperties(atmosphere) }
+		end
+		target = atmosphereProperties(preset)
+	elseif surface and surface.Instance == atmosphere then
+		target = surface.Properties
+	else
+		self._SurfaceAtmosphere = nil
+		return
+	end
+
+	local previousTween = self._AtmosphereTween
+	self._AtmosphereTween = nil
+	if previousTween then
+		previousTween:Cancel()
+	end
+	local tween = TweenService:Create(atmosphere, UNDERWATER_TWEEN_INFO, target)
+	self._AtmosphereTween = tween
+	tween.Completed:Once(function(playbackState)
+		if self._AtmosphereTween ~= tween then
+			return
+		end
+		self._AtmosphereTween = nil
+		if not underwater and playbackState == Enum.PlaybackState.Completed then
+			self._SurfaceAtmosphere = nil
+		end
+	end)
+	tween:Play()
+end
+
 function WaterDrownController:_setUnderwater(enabled: boolean)
 	if self._Underwater == enabled then
 		return
 	end
+	self._Underwater = enabled
+	self:_tweenAtmosphere(enabled)
+
 	local preset = if enabled then self._UnderwaterPreset else self._SurfacePreset
 	local colorCorrection = self._ColorCorrection
 	local blur = self._Blur
 	if not preset or not colorCorrection or not blur then
 		return
 	end
-	self._Underwater = enabled
-
 	if self._EffectTween then
 		self._EffectTween:Cancel()
 	end
@@ -183,6 +245,72 @@ function WaterDrownController:_setUnderwater(enabled: boolean)
 	self._EffectTween:Play()
 	self._BlurTween:Play()
 	self:_tweenLighting(enabled)
+end
+
+local function fitBubbleVFX(effect: BasePart, camera: Camera)
+	local frame = camera.CFrame
+	local farDepth = BUBBLE_DISTANCE + BUBBLE_HALF_DEPTH
+	-- 横屏最长轴的视野角按完整画面计算，包含安全区之外的左右边缘。
+	local halfHeight = farDepth * math.tan(math.rad(camera.FieldOfView * 0.5))
+	local halfWidth = farDepth * math.tan(math.rad(camera.MaxAxisFieldOfView * 0.5))
+	local viewport = camera.ViewportSize
+	if viewport.X < viewport.Y then
+		halfWidth = halfHeight * viewport.X / viewport.Y
+	end
+
+	-- 用部件原朝向包住镜头前的发射范围，部件只跟随位置。
+	local width = effect.CFrame:VectorToObjectSpace(frame.RightVector * halfWidth)
+	local height = effect.CFrame:VectorToObjectSpace(frame.UpVector * halfHeight)
+	local depth = effect.CFrame:VectorToObjectSpace(frame.LookVector * BUBBLE_HALF_DEPTH)
+	effect.Size = 2 * Vector3.new(
+		math.abs(width.X) + math.abs(height.X) + math.abs(depth.X),
+		math.abs(width.Y) + math.abs(height.Y) + math.abs(depth.Y),
+		math.abs(width.Z) + math.abs(height.Z) + math.abs(depth.Z)
+	)
+	effect.Position = frame.Position + frame.LookVector * BUBBLE_DISTANCE
+end
+
+function WaterDrownController:_updateBubbleVFX(camera: Camera?)
+	local effect = self._BubbleVFX
+	if effect and (not camera or effect.Parent ~= camera) then
+		effect:Destroy()
+		self._BubbleVFX = nil
+		effect = nil
+	end
+	if not camera then
+		return
+	end
+	if effect then
+		fitBubbleVFX(effect, camera)
+		return
+	end
+
+	local vfx = ReplicatedStorage:FindFirstChild("VFX")
+	local waterVFX = vfx and vfx:FindFirstChild("WaterVFX")
+	local template = waterVFX and waterVFX:FindFirstChild("BubbleVFX")
+	if not (template and template:IsA("BasePart") and template.Archivable) then
+		if not self._WarnedMissingBubbleVFX then
+			self._WarnedMissingBubbleVFX = true
+			warn("WaterDrownController: expected a clonable part at ReplicatedStorage.VFX.WaterVFX.BubbleVFX")
+		end
+		return
+	end
+
+	effect = template:Clone()
+	effect.Anchored = true
+	effect.CanCollide, effect.CanTouch, effect.CanQuery = false, false, false
+	fitBubbleVFX(effect, camera)
+	effect.Parent = camera
+	self._BubbleVFX = effect
+
+	for _, emitter in effect:GetDescendants() do
+		if emitter:IsA("ParticleEmitter") and emitter.Enabled then
+			local count = emitter:GetAttribute("EmitCount")
+			if typeof(count) == "number" and count > 0 then
+				emitter:Emit(count)
+			end
+		end
+	end
 end
 
 function WaterDrownController:_updateWarning()
@@ -288,6 +416,7 @@ function WaterDrownController:KnitStart()
 		local camera = Workspace.CurrentCamera
 		local cameraUnderwater = camera and WaterSurfaceUtil.IsPointSubmerged(camera.CFrame.Position) or false
 		self:_setUnderwater(cameraUnderwater)
+		self:_updateBubbleVFX(if cameraUnderwater then camera else nil)
 		self:_updateWarning()
 	end)
 end

@@ -1,3 +1,4 @@
+local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local ReplicatedFirst = game:GetService("ReplicatedFirst")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -5,6 +6,7 @@ local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local Knit = require(ReplicatedStorage.Packages.Knit)
+local Constants = require(ReplicatedStorage.Modules.Constants)
 local Progress = require(ReplicatedStorage.Modules.TrainingProgress)
 local Config = require(ReplicatedStorage.Modules.TrainingConfig)
 local Grip = require(ReplicatedStorage.Modules.TrainingGrip)
@@ -12,17 +14,21 @@ local Gate = require(ReplicatedStorage.Modules.GameplayInputGate)
 local ButtonAnimation = require(ReplicatedStorage.Modules.ButtonAnimation)
 local GuiAnimation = require(ReplicatedStorage.Modules.GuiAnimation)
 local Loading = require(ReplicatedFirst.LoadingAttributes)
-local WeightFormat = require(ReplicatedStorage.Modules.WeightFormat)
+local Rods = require(ReplicatedFirst.Data.RodsData)
 local NumberUtil = require(ReplicatedStorage.Modules.NumberUtil)
 local Notification = require(ReplicatedStorage.Modules.NotificationClient)
 local PlotUtil = require(ReplicatedStorage.Modules.PlotWorkspaceUtil)
 local Feedback = require(ReplicatedStorage.Modules.TrainingFeedback)
+local BonusView = require(ReplicatedStorage.Modules.TrainingBonusView)
 local UIEffects = require(ReplicatedStorage.Modules.TrainingUIEffects)
 local BackpackState = require(ReplicatedStorage.Modules.TrainingBackpackState)
+local Presentation = require(ReplicatedStorage.Modules.TrainingPresentation)
+local SoundHelper = require(ReplicatedStorage.Modules.SoundHelper)
 local Items = require(ReplicatedFirst.Data.TrainingData)
 local Levels = require(ReplicatedFirst.Data.TrainingLevelsData)
 local Controller = Knit.CreateController({ Name = "TrainingController" })
 local player = Players.LocalPlayer
+local STOP_WIDTH, STOP_HEIGHT = 152, 48
 
 local function createUpgradeDisplay(anchor)
 	local models = ReplicatedStorage:FindFirstChild("Models")
@@ -60,13 +66,6 @@ function Controller:KnitStart()
 		table.insert(connections, connection)
 		return connection
 	end
-	listen(RunService.PreRender, function()
-		for _, other in ipairs(Players:GetPlayers()) do
-			if other.Character then
-				Grip.Update(other.Character)
-			end
-		end
-	end)
 	local playerGui = player:WaitForChild("PlayerGui")
 	local gui = playerGui:WaitForChild("TrainingGui", 15)
 	if not gui then
@@ -81,6 +80,7 @@ function Controller:KnitStart()
 	end
 	local xpBar = gui.XPBar
 	local stopButton = gui.StopButton
+	gui.Enabled = false
 	gui.Info.Visible = false
 	-- Keep the animation separate from the button size computed during layout.
 	ButtonAnimation.SetUp(stopButton, nil, true)
@@ -89,7 +89,20 @@ function Controller:KnitStart()
 	stopButton.Active = true
 	stopButton.Interactable = true
 	stopButton.Selectable = true
+	local stopAspect = stopButton:FindFirstChildOfClass("UIAspectRatioConstraint")
+	if stopAspect then
+		stopAspect.AspectRatio = STOP_WIDTH / STOP_HEIGHT
+		stopAspect.DominantAxis = Enum.DominantAxis.Width
+	end
 	local effects = UIEffects.new(gui)
+	listen(RunService.PreRender, function()
+		effects:UpdateBonusCharacter()
+		for _, other in ipairs(Players:GetPlayers()) do
+			if other.Character then
+				Grip.Update(other.Character)
+			end
+		end
+	end)
 	local backpack = BackpackState.new(playerGui, function()
 		return Gate.IsActive("Fishing") or player:GetAttribute("FishingIntroActive") == true
 	end)
@@ -100,10 +113,41 @@ function Controller:KnitStart()
 	end)
 	local service = Knit.GetService("TrainingService")
 	local snapshot, feedbackPrevious, boundPlot, boundAnchor, prompt, billboard, titleAnchor, priceTween
+	local presentation, entryPlot, closedEntryId = nil, nil, 0
+	local bonusView, pendingBonusId
+	local pendingLevelUpStrength
 	local upgradeDisplay
 	local allowed, allowedPending, fetching, upgrading, stopping = nil, false, false, false, false
 	local fetchAt, elapsed = 0, 0
 	local balance, affordable = 0, false
+	local function getOwnedPlot()
+		local plot = PlotUtil.getPlotBySlot(player:GetAttribute("PlotSlotId"))
+		return if plot and plot:GetAttribute("OwnerUserId") == player.UserId then plot else nil
+	end
+	local function canTrain()
+		local hatch = playerGui:FindFirstChild("EggHatchResultGui")
+		local offline = playerGui:FindFirstChild("OfflineResultGui")
+		return player:GetAttribute(Loading.LOADING_SCREEN_DONE) == true
+			and not Gate.IsActive("Fishing")
+			and not player:GetAttribute("FishingIntroActive")
+			and not (hatch and hatch.Enabled)
+			and not (offline and offline.Enabled)
+			and GuiAnimation.IsAllPopupGuisClosed()
+	end
+	local function clearPresentation()
+		presentation:Stop()
+		entryPlot = nil
+		pendingLevelUpStrength = nil
+		if stopScale and gui.Enabled then
+			-- The GUI can close before MouseLeave fires.
+			TweenService:Create(stopScale, TweenInfo.new(0), { Scale = 1 }):Play()
+		end
+		gui.Enabled = false
+		Gate.SetActive("Training", self, false)
+		backpack:SetActive(false)
+		bonusView:Clear()
+		effects:Clear()
+	end
 	local function pulsePrice(amount, duration)
 		if not alive or not billboard or not billboard.Parent then
 			return
@@ -119,20 +163,6 @@ function Controller:KnitStart()
 			{ Scale = 1 }
 		)
 		priceTween:Play()
-	end
-	local function applyWeight()
-		local home = playerGui:FindFirstChild("HomeGui")
-		local bottom = home and home:FindFirstChild("BottomFrame")
-		local currency = bottom and bottom:FindFirstChild("CurrencyFrame")
-		local frame = currency and currency:FindFirstChild("Weight")
-		if frame and snapshot then
-			local text = WeightFormat.FormatKg(snapshot.maxCatchWeight)
-			for _, label in ipairs(frame:GetDescendants()) do
-				if label:IsA("TextLabel") then
-					label.Text = text
-				end
-			end
-		end
 	end
 	local function refreshUpgrade()
 		if not alive or not prompt or not billboard or not snapshot then
@@ -159,11 +189,24 @@ function Controller:KnitStart()
 		end
 		affordable = canAfford
 	end
+	local cancelEntry
+	local function flushLevelUp()
+		if pendingLevelUpStrength == nil or not gui.Enabled or not presentation:PlayLevelUp() then
+			return
+		end
+		local strength = pendingLevelUpStrength
+		pendingLevelUpStrength = nil
+		local character = player.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		effects:LevelUp(strength, root)
+	end
 	local function apply(value)
 		if not alive or not value or (snapshot and value.revision <= snapshot.revision) then
 			return
 		end
-		local change = Feedback.GetChanges(feedbackPrevious, value, Levels)
+		local rod = Rods[player:GetAttribute("EquippedRodId")]
+		local change = Feedback.GetChanges(feedbackPrevious, value, Levels, rod and rod.StrengthBoost)
+		local previousEntryId = feedbackPrevious and feedbackPrevious.entryId
 		local instantFill = not value.active
 			or not feedbackPrevious
 			or not feedbackPrevious.active
@@ -171,15 +214,32 @@ function Controller:KnitStart()
 		feedbackPrevious = value
 		snapshot = value
 		self._snapshot = value
-		if stopScale and gui.Enabled and not value.active then
-			-- The GUI can close before MouseLeave fires. Cancel any hover tween as it closes.
-			TweenService:Create(stopScale, TweenInfo.new(0), { Scale = 1 }):Play()
+		if billboard then
+			billboard.Enabled = not value.active
 		end
-		gui.Enabled = value.active
-		Gate.SetActive("Training", self, value.active)
-		backpack:SetActive(value.active)
-		if not value.active then
-			effects:Clear()
+		local id = value.entryId
+		local presentedId = presentation:GetEntryId()
+		if presentedId and presentedId ~= id then
+			clearPresentation()
+			presentedId = nil
+		end
+		if id and id > closedEntryId then
+			if value.active and presentedId == id then
+				presentation:Confirm(id)
+				backpack:SetActive(true)
+			elseif not presentedId then
+				local character = player.Character
+				local root = character and character:FindFirstChild("HumanoidRootPart")
+				local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+				local plot = getOwnedPlot()
+				if not value.active and canTrain() and plot and root and humanoid and humanoid.Health > 0 then
+					entryPlot = plot
+					Gate.SetActive("Training", self, true)
+					presentation:Begin(id, character, root, humanoid)
+				else
+					cancelEntry(id)
+				end
+			end
 		end
 		xpBar.LevelLabel.Text = "Level " .. value.level
 		xpBar.XPLabel.Text = if value.xpToNextLevel > 0
@@ -192,20 +252,67 @@ function Controller:KnitStart()
 		effects:SetFill(ratio, instantFill)
 		local character = player.Character
 		local root = character and character:FindFirstChild("HumanoidRootPart")
-		if change.xp > 0 then
-			effects:Rep(change.xp, root)
+		if gui.Enabled and change.xp > 0 then
+			local boosted = value.bonusActive and value.bonusActive.endsAt > workspace:GetServerTimeNow()
+			effects:Rep(change.xp, root, if boosted then BonusView.Accent else nil)
 		end
-		if change.levels > 0 then
-			effects:LevelUp(change.weight, root)
+		if change.levels > 0 and id and id == presentedId and id == previousEntryId then
+			pendingLevelUpStrength = (pendingLevelUpStrength or 0) + change.strength
+			flushLevelUp()
 		end
-		applyWeight()
 		refreshUpgrade()
 	end
-	local function bindPlot()
-		local plot = PlotUtil.getPlotBySlot(player:GetAttribute("PlotSlotId"))
-		if plot and plot:GetAttribute("OwnerUserId") ~= player.UserId then
-			plot = nil
+	cancelEntry = function(id)
+		closedEntryId = math.max(closedEntryId, id)
+		if presentation:GetEntryId() == id then
+			clearPresentation()
 		end
+		service:ResolveEntry(id, false):andThen(apply):catch(function()
+			warn("TrainingController: could not cancel training entry")
+		end)
+	end
+	bonusView = BonusView.new(gui, stopButton, function(offerId)
+		local offer = snapshot and snapshot.bonusOffer
+		if stopping or pendingBonusId == offerId or not gui.Enabled or not offer or offer.id ~= offerId
+			or offer.expiresAt <= workspace:GetServerTimeNow()
+		then
+			return
+		end
+		pendingBonusId = offerId
+		service:ClaimBonus(offerId):andThen(apply):catch(function()
+			warn("TrainingController: could not claim training bonus")
+		end):finally(function()
+			if pendingBonusId == offerId then
+				pendingBonusId = nil
+			end
+		end)
+	end, function(endsAt)
+		local character = player.Character
+		effects:Bonus(character and character:FindFirstChild("HumanoidRootPart"), endsAt)
+		SoundHelper.PlaySound(Constants.SoundRes.GUI_BUTTON_CLICK)
+	end)
+	local function canKeepEntry()
+		return canTrain() and entryPlot ~= nil and getOwnedPlot() == entryPlot
+	end
+	presentation = Presentation.new(playerGui, function(id)
+		if not canKeepEntry() then
+			cancelEntry(id)
+			return
+		end
+		service:ResolveEntry(id, true):andThen(apply):catch(function()
+			if presentation:GetEntryId() == id then
+				cancelEntry(id)
+			end
+		end)
+	end, function()
+		if canKeepEntry() then
+			gui.Enabled = true
+		else
+			cancelEntry(presentation:GetEntryId())
+		end
+	end, cancelEntry, flushLevelUp)
+	local function bindPlot()
+		local plot = getOwnedPlot()
 		local anchor = plot and plot:FindFirstChild("TrainingUpgradeAnchor")
 		if anchor and not anchor:IsA("BasePart") then
 			anchor = nil
@@ -254,18 +361,22 @@ function Controller:KnitStart()
 		titleAnchor.Position = anchor.CFrame:VectorToObjectSpace(billboard.StudsOffsetWorldSpace)
 		titleAnchor.Parent = anchor
 		billboard.StudsOffsetWorldSpace = Vector3.zero
-		billboard.Adornee, billboard.Enabled, billboard.Parent = titleAnchor, true, anchor
+		billboard.Adornee = titleAnchor
+		billboard.Enabled = snapshot == nil or not snapshot.active
+		billboard.Parent = anchor
 		prompt.Triggered:Connect(function()
 			if upgrading or not snapshot or Gate.IsActive("Fishing") then
 				return
 			end
 			upgrading = true
+			SoundHelper.PlaySound(Constants.SoundRes.GUI_BUTTON_CLICK)
 			refreshUpgrade()
 			service
 				:Upgrade(snapshot.trainingId)
 				:andThen(function(result)
 					if result and result.ok then
 						apply(result.state)
+						SoundHelper.PlayCashRegister()
 						if billboard then
 							pulsePrice(0.3, 0.6)
 						end
@@ -318,14 +429,26 @@ function Controller:KnitStart()
 		requestStop(false)
 	end)
 	listen(UserInputService.JumpRequest, function()
+		if bonusView.button and GuiService.SelectedObject == bonusView.button
+			and string.match(UserInputService:GetLastInputType().Name, "^Gamepad")
+		then
+			return
+		end
 		if not Gate.IsUiBlockingWorld() then
-			requestStop(true)
+			local entryId = presentation:GetEntryId()
+			if entryId and snapshot and not snapshot.active then
+				cancelEntry(entryId)
+			else
+				requestStop(true)
+			end
 		end
 	end)
 	local deathConnection
 	local function clearCharacter()
-		effects:Clear()
-		backpack:SetActive(false)
+		local entryId = presentation:GetEntryId()
+		if entryId then
+			cancelEntry(entryId)
+		end
 		feedbackPrevious = nil
 		if deathConnection then
 			deathConnection:Disconnect()
@@ -341,6 +464,18 @@ function Controller:KnitStart()
 	end
 	listen(player.CharacterRemoving, clearCharacter)
 	listen(player.CharacterAdded, bindCharacter)
+	local function checkEntry()
+		local entryId = presentation:GetEntryId()
+		if entryId and not canKeepEntry() then
+			cancelEntry(entryId)
+		end
+	end
+	listen(player:GetAttributeChangedSignal("PlotSlotId"), checkEntry)
+	listen(Gate.ContextChanged, function(contextName)
+		if contextName == "Fishing" then
+			checkEntry()
+		end
+	end)
 	if player.Character then
 		task.spawn(bindCharacter, player.Character)
 	end
@@ -402,10 +537,15 @@ function Controller:KnitStart()
 		local width = math.min(size.X - 32, math.max(320, math.min(720, size.X * 0.46)))
 		local height = math.clamp(width / 12.3, 32, 44)
 		xpBar.Size = UDim2.fromOffset(width, height)
-		local stopHeight = math.clamp(size.Y * 0.065, 48, 64)
+		local controlScale = BonusView.GetScale(size.Y)
+		local stopHeight = math.round(STOP_HEIGHT * controlScale)
 		local stopBottom = math.min(size.Y * 0.86, size.Y * 0.965 - height - 10)
-		stopButton.Size = UDim2.fromOffset(math.clamp(size.X * 0.11, 144, 210), stopHeight)
+		stopButton.Size = UDim2.fromOffset(math.round(STOP_WIDTH * controlScale), stopHeight)
 		stopButton.Position = UDim2.new(0.5, 0, 0, stopBottom)
+		if gui.Enabled and snapshot and snapshot.active and snapshot.entryId == presentation:GetEntryId() then
+			bonusView:Update(snapshot.bonusOffer, snapshot.bonusActive, workspace:GetServerTimeNow(),
+				not stopping and pendingBonusId == nil, controlScale)
+		end
 		if billboard then
 			billboard.Holder.Arrow.Position =
 				UDim2.fromScale(0.5, if affordable then math.sin(now * 5) * 0.05 + 1.02 else 1.02)
@@ -423,15 +563,8 @@ function Controller:KnitStart()
 					fetching, fetchAt = false, os.clock() + 2
 				end)
 		end
-		local hatch = playerGui:FindFirstChild("EggHatchResultGui")
-		local offline = playerGui:FindFirstChild("OfflineResultGui")
-		local permit = snapshot ~= nil
-			and player:GetAttribute(Loading.LOADING_SCREEN_DONE) == true
-			and not Gate.IsActive("Fishing")
-			and not player:GetAttribute("FishingIntroActive")
-			and not (hatch and hatch.Enabled)
-			and not (offline and offline.Enabled)
-			and GuiAnimation.IsAllPopupGuisClosed()
+		checkEntry()
+		local permit = snapshot ~= nil and canTrain()
 		if permit ~= allowed and not allowedPending then
 			allowedPending = true
 			service

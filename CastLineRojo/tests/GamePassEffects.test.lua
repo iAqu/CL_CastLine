@@ -70,14 +70,22 @@ assert(store:find('"StarterPackFrame", "PotionFrame"', 1, true), "Non-store sect
 assert(not store:find("LimitedTabButton", 1, true), "Hidden Limited UI must not be bound")
 assert(store:find("code redemption failed", 1, true), "Code redemption failures must be handled")
 
+local purchaseSound = {}
+local sounds = {
+	Value = "test",
+	Attack = {},
+	Character = { RobuxPurchase = purchaseSound },
+	Gui = {},
+}
 local constantsModule = assert(load(constants, "Constants", "t", setmetatable({
 	game = { GetService = function()
-		return { WaitForChild = function() return { Value = "test", Attack = {}, Gui = {} } end }
+		return { WaitForChild = function() return sounds end }
 	end },
 	script = { Parent = { RarityPresentation = { GetColor = function(name) return name end } } },
 	Color3 = { fromRGB = function() return {} end },
 	require = function(module) return assert(module) end,
 }, { __index = getfenv() })))()
+assert(constantsModule.SoundRes.GUI_PURCHASE_SUCCESS == purchaseSound)
 local profile = { Data = { GamePasses = {}, ProductPurchases = {Receipts = {}, Review = {}} } }
 function profile:IsActive() return true end
 local denied = 0

@@ -18,6 +18,7 @@ local InputGate = require(Modules.GameplayInputGate)
 local MutationVisualUtil = require(Modules.MutationVisualUtil)
 local FishingSequenceInfo = require(Modules.FishingSequenceInfo)
 local Effects = require(Modules.PaidEggEffects)
+local SoundHelper = require(Modules.SoundHelper)
 local CommonResult = require(Modules.CommonResultClient)
 local UiConfetti = require(Modules.UiConfettiUtil)
 local NotificationClient = require(Modules.NotificationClient)
@@ -484,7 +485,9 @@ function Controller:_closeConfirmation()
 	self._confirmation = nil
 	UiConfetti.clear(confirmation.Gui)
 	confirmation.Close()
-	confirmation.Audio:Destroy()
+	if confirmation.Audio then
+		confirmation.Audio:Destroy()
+	end
 end
 
 function Controller:_confirmOrder(confirmation)
@@ -511,7 +514,12 @@ function Controller:_showConfirmation(order, isGiftNotice)
 			else "Gift from " .. (order.SenderName or "a friend") .. "!"
 		button = string.format("Open %d %s", count, if count == 1 then "Egg" else "Eggs")
 	end
-	local confirmation = { Id = order.OrderId, IsGiftNotice = isGiftNotice, Audio = Effects.NewAudio() }
+	local isGiftRecipient = not isGiftNotice and order.SenderUserId ~= player.UserId
+	local confirmation = {
+		Id = order.OrderId,
+		IsGiftNotice = isGiftNotice,
+		Audio = if isGiftRecipient then Effects.NewAudio() else nil,
+	}
 	confirmation.Gui, confirmation.Close = CommonResult.OpenResultGui(message, function()
 		self:_confirmOrder(confirmation)
 	end, { ConfirmText = button, RequireConfirm = not isGiftNotice })
@@ -520,7 +528,9 @@ function Controller:_showConfirmation(order, isGiftNotice)
 	confirmation.Gui.Frame.ResultLabel.RichText = false
 	self._confirmation = confirmation
 	UiConfetti.play(confirmation.Gui, "celebration")
-	Effects.Play(confirmation.Audio, "Success")
+	if confirmation.Audio then
+		Effects.Play(confirmation.Audio, "Success")
+	end
 end
 
 function Controller:_step()
@@ -675,7 +685,7 @@ function Controller:KnitStart()
 	self._gui.DisplayOrder = math.max(100, self._gui.DisplayOrder)
 	self._queue, self._queued, self._seen, self._deliveries = {}, {}, {}, {}
 	self._waiting, self._confirmed = {}, {}
-	self._giftNotices, self._seenGiftNotices = {}, {}
+	self._giftNotices, self._completedPurchases = {}, {}
 	self._service = Knit.GetService("PaidEggService")
 	player:GetAttributeChangedSignal("PlayerProfileReady"):Connect(function()
 		self:_fetch()
@@ -719,8 +729,12 @@ function Controller:KnitStart()
 		self:_enqueue(order)
 	end)
 	self._service.PurchaseCompleted:Connect(function(order)
-		if order.IsGift and not self._seenGiftNotices[order.OrderId] then
-			self._seenGiftNotices[order.OrderId] = true
+		if self._completedPurchases[order.OrderId] then
+			return
+		end
+		self._completedPurchases[order.OrderId] = true
+		SoundHelper.PlayPurchaseSuccess()
+		if order.IsGift then
 			table.insert(self._giftNotices, order)
 			self:_step()
 		end

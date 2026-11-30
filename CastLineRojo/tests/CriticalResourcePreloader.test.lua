@@ -89,7 +89,7 @@ local function harness(options)
 	} })
 	local icon = image("Icon", 105)
 	local gui = node("PlayerGui", "PlayerGui", {}, {
-		folder("BaitSelectGui", { image("Background", 106) }), folder("CastMeterGui"),
+		folder("CastMeterGui", { image("Background", 106) }),
 		folder("FishingSequenceGui", { folder("BitePromptTemplate", { icon }) }), folder("FishingVignetteGui"),
 	})
 	local fishingSounds = folder("Fishing", { sound("FishBite", 101), sound("FishSuccess", 102) })

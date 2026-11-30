@@ -5,6 +5,7 @@ local PlotUpgradeData = require(ReplicatedStorage.Modules.PlotUpgradeData)
 local PlotWorkspaceUtil = require(ReplicatedStorage.Modules.PlotWorkspaceUtil)
 local NumberUtil = require(ReplicatedStorage.Modules.NumberUtil)
 local NotificationClient = require(ReplicatedStorage.Modules.NotificationClient)
+local SoundHelper = require(ReplicatedStorage.Modules.SoundHelper)
 local UpgradeSignButtonUtil = require(ReplicatedStorage.Modules.UpgradeSignButtonUtil)
 local PlotUpgradeController = Knit.CreateController({ Name = "PlotUpgradeController" })
 local player = Players.LocalPlayer
@@ -121,6 +122,7 @@ function PlotUpgradeController:KnitStart()
 				:RequestUpgrade(level)
 				:andThen(function(response)
 					if response and response.ok then
+						SoundHelper.PlayCashRegister()
 						NotificationClient.GreenNotify(`Plot upgraded! {response.capacity} fish slots`)
 					else
 						NotificationClient.RedNotify(response and response.message or "Could not upgrade your plot.")

@@ -1,6 +1,8 @@
 local Settings = require(script.Parent.FishingConfig).Bite
 
 local FishShadowAppearance = {}
+local BLACK = Color3.new(0, 0, 0)
+local SHADOW_WHITE = Color3.fromRGB(254, 254, 254)
 
 function FishShadowAppearance.Prepare(fish: Model)
 	local state = { originals = {}, surfaces = {} }
@@ -21,7 +23,7 @@ function FishShadowAppearance.Prepare(fish: Model)
 					reflectance = part.Reflectance,
 					texture = part:IsA("MeshPart") and part.TextureID or nil,
 				}
-				part.Color, part.Transparency = Color3.new(0, 0, 0), 1
+			part.Color, part.Transparency = BLACK, 1
 				if part:IsA("MeshPart") then
 					part.TextureID = ""
 				end
@@ -40,7 +42,7 @@ function FishShadowAppearance.Prepare(fish: Model)
 	humanoid.Parent = fish
 	local highlight = Instance.new("Highlight")
 	highlight.Name, highlight.Adornee = "FishShadow", fish
-	highlight.FillColor, highlight.OutlineColor = Color3.new(0, 0, 0), Color3.fromRGB(254, 254, 254)
+	highlight.FillColor, highlight.OutlineColor = BLACK, SHADOW_WHITE
 	highlight.FillTransparency, highlight.OutlineTransparency = 1, 1
 	highlight.DepthMode, highlight.Enabled = Enum.HighlightDepthMode.Occluded, false
 	highlight.Parent, state.highlight = fish, highlight
@@ -48,15 +50,25 @@ function FishShadowAppearance.Prepare(fish: Model)
 end
 
 -- Fade values are already eased by the caller; fishing retains its phase timing.
-function FishShadowAppearance.Apply(state, visible: boolean, original: boolean, fade: number, highlightFade: number)
+function FishShadowAppearance.Apply(
+	state,
+	visible: boolean,
+	original: boolean,
+	fade: number,
+	highlightFade: number,
+	keepWhiteOutline: boolean?
+)
 	local shadow = visible and not original and fade < 1
 	local highlight = state.highlight
+	local outlineFade = if keepWhiteOutline then fade else highlightFade
+	highlight.FillColor = if keepWhiteOutline then BLACK else state.shadowFillColor or BLACK
 	highlight.FillTransparency = if shadow
 		then Settings.ShadowTransparency + (1 - Settings.ShadowTransparency) * highlightFade else 1
-	highlight.OutlineColor = if original then Color3.new(0, 0, 0)
-		else state.shadowOutlineColor or Color3.fromRGB(254, 254, 254)
+	highlight.OutlineColor = if original then BLACK
+		elseif keepWhiteOutline then SHADOW_WHITE
+		else state.shadowOutlineColor or SHADOW_WHITE
 	highlight.OutlineTransparency = if original then fade
-		elseif shadow then Settings.ShadowOutlineTransparency + (1 - Settings.ShadowOutlineTransparency) * highlightFade ^ 3
+		elseif shadow then Settings.ShadowOutlineTransparency + (1 - Settings.ShadowOutlineTransparency) * outlineFade ^ 3
 		else 1
 	highlight.DepthMode = Enum.HighlightDepthMode.Occluded
 	for part, saved in pairs(state.originals) do
@@ -78,7 +90,7 @@ function FishShadowAppearance.Apply(state, visible: boolean, original: boolean, 
 		end
 	end
 	-- Enable only after geometry and highlight properties have been applied.
-	highlight.Enabled = (visible and original and fade < 1) or (shadow and highlightFade < 1)
+	highlight.Enabled = (visible and original and fade < 1) or (shadow and outlineFade < 1)
 end
 
 function FishShadowAppearance.Destroy(state)

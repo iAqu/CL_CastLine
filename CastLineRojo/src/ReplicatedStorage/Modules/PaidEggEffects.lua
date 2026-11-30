@@ -14,9 +14,9 @@ local styles = {
 }
 
 function Effects.GetStyle(itemId)
-	if itemId == "Fish_005" then
+	if itemId == "Fish_R_005" then
 		return styles.Galaxy
-	elseif itemId == "Fish_004" then
+	elseif itemId == "Fish_R_004" then
 		return styles.Undead
 	end
 	return styles.Normal

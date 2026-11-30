@@ -1,19 +1,24 @@
-local Config = { Version = 1 }
+local Config = { Version = 2 }
 
 Config.Purchases = { Egg_R_1 = 1, Egg_R_1x3 = 3, Egg_R_1x10 = 10 }
 Config.PurchaseOrder = { "Egg_R_1", "Egg_R_1x3", "Egg_R_1x10" }
 Config.Fish = {
-	{ Id = "Fish_001", Card = "NeonCyber", Chance = 55 },
-	{ Id = "Fish_002", Card = "Flamingo", Chance = 30 },
-	{ Id = "Fish_003", Card = "HellShark", Chance = 10 },
-	{ Id = "Fish_004", Card = "UndeadMegalodon", Chance = 4.5 },
-	{ Id = "Fish_005", Card = "GalaxyMegalodon", Chance = 0.5 },
+	{ Id = "Fish_R_001", Card = "NeonCyber", Chance = 55 },
+	{ Id = "Fish_R_002", Card = "Flamingo", Chance = 30 },
+	{ Id = "Fish_R_003", Card = "HellShark", Chance = 10 },
+	{ Id = "Fish_R_004", Card = "UndeadMegalodon", Chance = 4.5 },
+	{ Id = "Fish_R_005", Card = "GalaxyMegalodon", Chance = 0.5 },
 }
 Config.Mutations = {
 	{ Id = "Golden", Weight = 10 },
 	{ Id = "Diamond", Weight = 5 },
 	{ Id = "Rainbow", Weight = 2 },
 }
+
+function Config.ResolveRewardId(id: string): string
+	local number = id:match("^Fish_(00[1-5])$")
+	return if number then "Fish_R_" .. number else id
+end
 
 function Config.GetPurchase(purchaseId, purchases)
 	local quantity = Config.Purchases[purchaseId]

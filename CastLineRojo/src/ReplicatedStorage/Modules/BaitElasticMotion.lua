@@ -1,6 +1,7 @@
 local Config = require(script.Parent.FishingConfig)
 local Settings = Config.BaitElastic
 local BaitElasticMotion = {}
+local WATER_LIGHT_HEIGHT = 0.75
 
 local function smooth(alpha)
 	alpha = math.clamp(alpha, 0, 1)
@@ -200,6 +201,23 @@ function BaitElasticMotion.CloneVisual(owner, template)
 	end
 	visual.Name = "FishBait"
 	bait.Anchored, bait.CanCollide, bait.CanTouch, bait.CanQuery = true, false, false, false
+
+	-- 将光源放在饵身上方，让光线照到鱼饵的外表面。
+	local lightOrigin = Instance.new("Attachment")
+	lightOrigin.Name = "BaitWaterLightOrigin"
+	lightOrigin.Position = Vector3.yAxis * (bait.Size.Y * WATER_LIGHT_HEIGHT)
+	lightOrigin.Parent = bait
+
+	local light = Instance.new("PointLight")
+	light.Name = "BaitWaterLight"
+	light.Color = Color3.fromRGB(195, 235, 255)
+	light.Brightness = 6
+	light.Range = 12
+	light.Shadows = false
+	light.Enabled = false
+	light.Parent = lightOrigin
+	owner.baitLight, owner.baitLightOrigin = light, lightOrigin
+
 	return visual
 end
 
@@ -209,6 +227,9 @@ function BaitElasticMotion.Apply(owner, frame, scale)
 	owner.baitVisualScale = scale
 	owner.bait.Size = owner.baitBaseSize * scale
 	owner.bait.CFrame = frame
+	if owner.baitLightOrigin then
+		owner.baitLightOrigin.Position = Vector3.yAxis * (owner.bait.Size.Y * WATER_LIGHT_HEIGHT)
+	end
 	if owner.baitParts then
 		for part, original in pairs(owner.baitParts) do
 			part.Size = original.size * scale

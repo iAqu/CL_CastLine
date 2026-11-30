@@ -59,3 +59,18 @@ assert(mask:Update(target) == nil and not mask.border.Visible)
 for _, panel in ipairs(mask.panels) do
 	assert(not panel.Visible)
 end
+
+-- The spotlight is purely visual. The existing GUI must still receive player input.
+target.AbsolutePosition = vec(110, 130)
+assert(mask:Update(target) ~= nil)
+for _, frame in { mask.border, unpack(mask.panels) } do
+	assert(not frame.Active and not frame.Interactable and not frame.Selectable)
+end
+screen.Enabled = false
+assert(mask:Update(target) == nil and not mask.border.Visible)
+screen.Enabled = true
+assert(mask:Update(target) ~= nil)
+assert(mask:Update(nil) == nil and not mask.border.Visible)
+for _, panel in mask.panels do
+	assert(not panel.Visible, "Remove the shade when the guide switches to a world action")
+end

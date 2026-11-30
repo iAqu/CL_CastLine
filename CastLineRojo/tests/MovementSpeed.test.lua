@@ -17,9 +17,9 @@ for _, removed in { "MovementSpeedUtil", "updateMovementSpeed", "UpdateMoveSpeed
 	assert(not characterController:find(removed, 1, true), "Character initialization must not override StarterPlayer speed: " .. removed)
 end
 
-local zonesData = assert(loadstring(read("src/ReplicatedFirst/Data/ZonesData.lua")))()
-for _, zone in zonesData do
-	assert(zone.RequiredWalkSpeed == nil and zone.WalkSpeedPercent == nil, "Zone data must no longer configure movement speed")
+local plotsData = assert(loadstring(read("src/ReplicatedFirst/Data/PlotsData.lua")))()
+for _, plot in plotsData do
+	assert(plot.RequiredWalkSpeed == nil and plot.WalkSpeedPercent == nil, "Plot data must no longer configure movement speed")
 end
 
 for _, path in {

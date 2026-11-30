@@ -44,9 +44,12 @@ end
 assert(mathUtil.Distance(0) == 55 and mathUtil.Distance(1) == 75)
 assert(mathUtil.Distance(0.5) == 65 and mathUtil.Distance(0.025) == 56)
 assert(mathUtil.Distance(-1) == 55 and mathUtil.Distance(2) == 75)
+near(mathUtil.FlightTime(30), 1.122338196)
 near(mathUtil.FlightTime(55), 1.6)
 assert(mathUtil.FlightTime(75) > 1.6 and mathUtil.FlightTime(75) < 2)
-near(mathUtil.FlightTime(100000), 6)
+near(mathUtil.FlightTime(150), 1.6 * (150 / 55) ^ 0.585)
+near(mathUtil.FlightTime(300), 3.6)
+near(mathUtil.FlightTime(100000), 3.6)
 assert(mathUtil.FlightTime(0) > 0)
 
 local start, target = vec(0, 0, 0), vec(0, 0, 55)

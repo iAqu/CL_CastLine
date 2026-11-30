@@ -64,6 +64,7 @@ local function loadProfile(isStudio, placeId, testArgs, forceMock, loadCount, in
 		ServerScriptService = { Libs = { ProfileService = { GetProfileStore = function() return profileStore end } } },
 		ReplicatedFirst = { Data = {
 			FishesData = { [intro.StarterFishId] = { DefaultWeight = 1 }, Fish_103 = {} },
+			RodsData = { Rod_101 = { LayoutOrder = 1 }, Rod_102 = { LayoutOrder = 2 }, Rod_103 = { LayoutOrder = 3 } },
 			TrainingData = { Training_101 = { TrainingID = "Training_101", LayoutOrder = 1 } },
 			TrainingLevelsData = {
 				[1] = { Level = 1, XpToNextLevel = 5 },
@@ -89,7 +90,8 @@ local function loadProfile(isStudio, placeId, testArgs, forceMock, loadCount, in
 				FishingOnboarding = onboarding,
 				FishingIntroConfig = intro,
 				FishingProgression = { Ensure = noop },
-				RodInventory = { Reconcile = noop },
+				RodInventory = { Reconcile = noop, GetEquippedId = function(saved) return saved.EquippedRodId end },
+				BaitInventory = { Reconcile = function() return "Bait_101" end },
 				PetInventory = { Reconcile = noop },
 				EggInventory = { Reconcile = noop },
 				TrainingProgress = trainingProgress,
@@ -139,13 +141,12 @@ loadProfile(true, devPlace, nil, false, 2, nil, nil, "timeout")
 loadProfile(true, devPlace, nil, false, 2, nil, nil, "leave")
 
 local source, stage, target, data = loadProfile(true, devPlace, args)
-assert(source == "mock" and stage == "PlaceFish" and target == starterUid,
-	"A fresh onboarding test starts at placement on the mock store")
-assert(data.Items[target].ItemId == intro.StarterFishId and next(data.Items, target) == nil)
+assert(source == "mock" and stage == "FirstCatch" and target == nil)
+assert(next(data.Items) == nil and data.FishingOnboarding.Version == 2, "A clean test must fish for its first item")
 source, stage = loadProfile(true, devPlace, args, false, 2, "Train")
 assert(source == "mock" and stage == "Train", "Reloads in the same test retain existing progress")
 source, stage = loadProfile(true, devPlace, nil, true)
-assert(source == "mock" and stage == nil, "Ordinary mock play keeps the automatic intro")
+assert(source == "mock" and stage == "FirstCatch", "Ordinary mock play starts at the dock")
 for _, case in ipairs({
 	{ true, devPlace, { plugin = "RestartTest" } },
 	{ true, devPlace, { plugin = "Other", castLineOnboarding = true } },
@@ -153,8 +154,16 @@ for _, case in ipairs({
 	{ false, devPlace, args, true },
 }) do
 	source, stage = loadProfile(table.unpack(case))
-	assert(source == "regular" and stage == nil, "Other starts must retain the regular store and onboarding state")
+	assert(source == "regular" and stage == "FirstCatch", "A first-session profile can start on the normal store")
 end
+source, stage = loadProfile(false, devPlace, nil, false, 2)
+assert(source == "regular" and stage == nil, "Established profiles without a guide are left in free play")
+source, stage = loadProfile(true, devPlace, nil, true, 2, nil, { FishingIntroVersion = 1 })
+assert(source == "mock" and stage == nil, "Do not restart old profiles that had no active guide")
+source, stage, target = loadProfile(false, devPlace, nil, false, 2, nil, {
+	FishingOnboarding = { Version = 2, Stage = "FirstCatch" },
+})
+assert(stage == "FirstCatch" and target == nil, "A player who leaves before catching a fish resumes at their dock")
 
 local starter = { ItemId = intro.StarterFishId, Weight = 1 }
 local other = { ItemId = "Fish_103", Weight = 1 }
@@ -171,7 +180,7 @@ stage, target = loadLegacy({ [starterUid] = starter, other = other }, {})
 assert(stage == "PlaceFish" and target == starterUid)
 assert(loadLegacy({ [starterUid] = starter }, { starterUid }) == "Train")
 assert(loadLegacy({ other = other }, {}) == "PlaceFish")
-assert(loadLegacy({}, {}) == "Train")
+assert(loadLegacy({}, {}) == "FirstCatch")
 assert(loadLegacy({ other = other }, { "other" }) == "Train")
 source, stage, target = loadProfile(true, devPlace, nil, true, 2, nil, {
 	Items = { oldLesson = other },
@@ -179,13 +188,23 @@ source, stage, target = loadProfile(true, devPlace, nil, true, 2, nil, {
 })
 assert(stage == "PlaceFish" and target == "oldLesson", "An existing placement target survives rejoining")
 
-for _, checkpoint in ipairs({ "Train", "StopTraining", "RodReward", "FinalCatch", "Complete" }) do
-	local level = if checkpoint == "Train" then 2 else 3
+for _, case in ipairs({
+	{ "Train", 2, false, "Rod_101", "Train" },
+	{ "StopTraining", 3, true, "Rod_101", "StopTraining" },
+	{ "StopTraining", 3, false, "Rod_101", "RodReward" },
+	{ "RodReward", 3, false, "Rod_103", "FinalCatch" },
+	{ "FinalCatch", 3, false, "Rod_102", "FinalCatch" },
+	{ "FinalCatch", 3, false, "Rod_101", "RodReward" },
+	{ "Complete", 3, false, "Rod_101", "Complete" },
+}) do
+	local checkpoint, level, resumeActive, rod, expected = table.unpack(case)
 	local storeName, savedStage, _, saved = loadProfile(false, devPlace, nil, false, 2, checkpoint, {
-		Training = { Level = level, Xp = 4 },
+		EquippedRodId = rod,
+		Training = { Level = level, Xp = 4, ResumeActive = resumeActive },
 	})
-	assert(storeName == "regular" and savedStage == checkpoint, "Rejoining publishes the saved checkpoint: " .. checkpoint)
+	assert(storeName == "regular" and savedStage == expected, "Recover the saved checkpoint: " .. checkpoint)
 	assert(saved.Training.Level == level and saved.Training.Xp == 4, "Rejoining preserves training progress")
+	assert(saved.FishingOnboarding.Version == (if checkpoint == "Complete" then nil else 2))
 end
 
 local onboardingTest, leaderboardWrites = true, 0

@@ -450,7 +450,12 @@ function Controller:Play(mode)
 				state.scene = Scene.new(character, part, rod)
 				makeGui(state, playerGui)
 				local function hideGui(gui)
-					if not gui:IsA("ScreenGui") or gui == state.gui or gui.Name == "FishingIntroLoadingCover" then
+					if
+						not gui:IsA("ScreenGui")
+						or gui == state.gui
+						or gui.Name == "FishingIntroLoadingCover"
+						or UiConfettiUtil.isOverlay(gui)
+					then
 						return
 					end
 					if
@@ -645,7 +650,7 @@ end
 
 function Controller:KnitInit()
 	self._startupGeneration = 0
-	player:SetAttribute(Loading.INTRO_STARTUP_STATE, Loading.INTRO_STATE.Pending)
+	player:SetAttribute(Loading.INTRO_STARTUP_STATE, Loading.INTRO_STATE.Skipped)
 end
 
 local function readyCharacter()
@@ -786,9 +791,6 @@ function Controller:KnitStart()
 		if input.KeyCode ~= Enum.KeyCode.ButtonA then
 			self:HandleInput(input, processed)
 		end
-	end)
-	task.spawn(function()
-		self:_RunStartup("Auto")
 	end)
 end
 

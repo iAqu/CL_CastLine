@@ -16,6 +16,8 @@ local PetFeatureConfig = require(ReplicatedStorage.Modules.PetFeatureConfig)
 local SoundHelper = require(ReplicatedStorage.Modules.SoundHelper)
 local LogHelper = require(ReplicatedStorage.Modules.LogHelper)
 local NumberUtil = require(ReplicatedStorage.Modules.NumberUtil)
+local Depth = require(ReplicatedStorage.Modules.FishingDepth)
+local Rods = require(ReplicatedFirst.Data.RodsData)
 local Timer = require(ReplicatedStorage.Packages.Timer)
 local GuiHelper = require(ReplicatedStorage.Modules.GuiHelper)
 local GameplayInputGate = require(ReplicatedStorage.Modules.GameplayInputGate)
@@ -69,6 +71,9 @@ local WinsFrame = CurrencyFrame.Wins
 local TrophyFrame = CurrencyFrame:FindFirstChild("Trophy")
 local WinsShadowLabel = WinsFrame.WinsShadowLabel
 local WinsLabel = WinsShadowLabel.WinsLabel
+local StrengthFrame = CurrencyFrame:FindFirstChild("Weight")
+local StrengthShadowLabel = StrengthFrame and StrengthFrame:FindFirstChild("WeightShadowLabel")
+local StrengthLabel = StrengthShadowLabel and StrengthShadowLabel:FindFirstChild("WeightLabel")
 local TrophyShadowLabel = TrophyFrame and TrophyFrame:FindFirstChild("TrophyShadowLabel")
 local TrophyLabel = TrophyShadowLabel and TrophyShadowLabel:FindFirstChild("TrophyLabel")
 local LuckFrame = CurrencyFrame:FindFirstChild("Luck")
@@ -112,7 +117,7 @@ if not PetFeatureConfig.Enabled then
     end
 end
 
-local IndexGui = PlayerGUI:WaitForChild("IndexGui_New")
+local IndexGui = PlayerGUI:WaitForChild("IndexGui")
 local SettingsGui = PlayerGUI:WaitForChild("SettingsGui")
 local StoreGui = PlayerGUI:WaitForChild("StoreGui")
 local currentWinsValue = Instance.new("NumberValue")
@@ -295,6 +300,29 @@ local function setLuckAmountText(luck: number)
     local text = "Luck: " .. ItemStatUtil.FormatLuckPercent(luck)
     LuckShadowLabel.Text = text
     LuckLabel.Text = text
+end
+
+local function bindStrengthDisplay()
+    if not StrengthShadowLabel or not StrengthShadowLabel:IsA("TextLabel")
+        or not StrengthLabel or not StrengthLabel:IsA("TextLabel") then
+        return
+    end
+
+    local function update()
+        local level = localPlayer:GetAttribute("TrainingLevel")
+        local rod = Rods[localPlayer:GetAttribute("EquippedRodId")]
+        local offset = localPlayer:GetAttribute("FishingStrengthOffset")
+        local text = if typeof(level) == "number" and rod
+            then NumberUtil.FormatNumberStartKWithDecimal(Depth.Strength(level, rod.StrengthBoost, offset), 1)
+            else ""
+        StrengthShadowLabel.Text = text
+        StrengthLabel.Text = text
+    end
+
+    localPlayer:GetAttributeChangedSignal("TrainingLevel"):Connect(update)
+    localPlayer:GetAttributeChangedSignal("EquippedRodId"):Connect(update)
+    localPlayer:GetAttributeChangedSignal("FishingStrengthOffset"):Connect(update)
+    update()
 end
 
 function HomeGuiController:Init()
@@ -660,6 +688,8 @@ end
 
 function HomeGuiController:KnitStart()
     LogHelper.Print("HomeGuiController started")
+
+    bindStrengthDisplay()
 
     local playerLuckService = Knit.GetService("PlayerLuckService")
     playerLuckService.LuckChanged:Connect(setLuckAmountText)

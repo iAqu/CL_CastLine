@@ -22,15 +22,18 @@ local owner = setmetatable({
 	options = { isSoundEnabled = function() return enabled end },
 	info = {
 		SetLuck = function(self, value) self.shown = value end,
+		SetCastProgress = function() end,
 		Update = function() end,
 	},
 	_sound = function(self, name, volume, pitch)
 		local sound = Cast._sound(self, name, volume, pitch)
 		if sound then
-			if name == "MeterTick" then
+			if name == "MeterTick" or name == "ButtonClick" then
 				assert(sound.IsLoaded and sound.TimeLength > 0,
-					"MeterTick must already be loaded at playback; no test-owned warm sound may mask a delay")
-				report.readyTicks += 1
+					name .. " must already be loaded at playback")
+				if name == "MeterTick" then
+					report.readyTicks += 1
+				end
 			end
 			table.insert(report.played, {
 				name = name, volume = sound.Volume, pitch = sound.PlaybackSpeed,
@@ -53,8 +56,13 @@ local ok, err = xpcall(function()
 		"Production startup must keep a loaded MeterTick cache; restart Play after Rojo sync")
 	assert(cache.Volume == 0 and not cache.IsPlaying, "The resident resource must never play")
 	table.insert(report.loaded, { id = cache.SoundId, length = cache.TimeLength })
-	-- 只为现有确认音预热；MeterTick 必须完全依赖正式代码的常驻缓存。
-	for _, name in { "ButtonClick", "Perfect" } do
+	local click = soundService:FindFirstChild("FishingButtonClickCache")
+		or soundService:FindFirstChild("FishingFallbackClickCache")
+	assert(click and click.IsLoaded and click.SoundId == Audio.GetButtonClickId()
+		and click.Volume == 0 and not click.IsPlaying, "The first click must use a loaded, silent cache")
+	table.insert(report.loaded, { id = click.SoundId, length = click.TimeLength })
+	-- 只为 Perfect 预热，点击和刻度音由正式代码的常驻缓存负责。
+	for _, name in { "Perfect" } do
 		local id = Config.Sounds[name].Id
 		if not seen[id] then
 			seen[id] = true
@@ -64,7 +72,7 @@ local ok, err = xpcall(function()
 			table.insert(assets, sound)
 		end
 	end
-	assert(#assets == 2, "The test must not create its own MeterTick warm resource")
+	assert(#assets == 1, "The test must not prewarm either resident resource")
 	game:GetService("ContentProvider"):PreloadAsync(assets)
 	for _, sound in assets do
 		assert(sound.IsLoaded and sound.TimeLength > 0, "Audio failed to load: " .. sound.SoundId)

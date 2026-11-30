@@ -371,6 +371,11 @@ for _, rate in ipairs({ 30, 60, 144 }) do
 end
 do
 	local instance, part = appearanceProbe()
+	instance:PreviewMutation("Golden")
+	instance:_appearance(true, false, 0, "Bite", 0)
+	assert(instance.highlight.OutlineColor == environment.Color3.fromRGB(255, 214, 92),
+		"Golden preview lost its bite outline")
+	assert(instance.highlight.FillColor == environment.Color3.fromRGB(224, 151, 20), "Golden preview lost its fill")
 	assert(settings.Struggle.HighlightFadeTime == 0.5, "Struggle highlight fade duration changed")
 	local previous = settings.ShadowTransparency
 	for _, elapsed in ipairs({ 0, 0.125, 0.25, 0.375, 0.5, 1, settings.StruggleTime }) do
@@ -383,11 +388,10 @@ do
 			"Struggle highlight did not follow fade timing"
 		)
 		assert(transparency >= previous, "Struggle highlight fade reversed")
-		assert(
-			math.abs(instance.highlight.OutlineTransparency - (0.2 + 0.8 * eased ^ 3)) < 1e-9,
-			"Struggle outline did not follow its fade curve"
-		)
-		assert(instance.highlight.Enabled == (progress < 1), "Struggle highlight remained enabled after fade")
+		assert(instance.highlight.Enabled and instance.highlight.OutlineTransparency == settings.ShadowOutlineTransparency
+			and instance.highlight.OutlineColor == environment.Color3.fromRGB(254, 254, 254),
+			"White outline did not persist through the struggle")
+		assert(instance.highlight.FillColor == environment.Color3.new(0, 0, 0), "Struggle replaced the black silhouette")
 		assert(part.Transparency == 0.2 and instance.appearanceFade == 0, "Struggle highlight fade hid fish geometry")
 		assert(part.Material == "neon" and part.MaterialVariant == "", "Highlight fade changed fish shadow material")
 		previous = transparency
@@ -459,7 +463,16 @@ end
 local entrance = config.DeepCatch
 local readyAt = 11
 local scheduledBiteAt = readyAt + entrance.EntranceTime
-assert(entrance.EntranceTime == 2.4 and entrance.SwayCycles == 4 and entrance.RollDegrees == 5, "First-person timing or sway changed")
+assert(entrance.EntranceTime == 5 and entrance.SwayCycles == 4 and entrance.RollDegrees == 5, "First-person timing or sway changed")
+do
+	local travel = config.GetDeepCatchTravelProgress
+	local dt = 0.001
+	local cruising = travel(2) - travel(2 - dt)
+	local contact = config.GetDeepCatchContactTime()
+	assert(math.abs(contact - 4.72) < 1e-8 and travel(0) == 0 and travel(contact) == 1)
+	assert(math.abs(travel(contact) - travel(contact - dt) - cruising) < 1e-9,
+		"The fish must reach the bait without pausing first")
+end
 local rise = timeline(2, 2, 10, readyAt)
 rise:SetDeepCatch("Rise")
 assert(rise:Advance(10.99) == "Settling" and rise:GetDeepCatchEntranceTime(10.99) == nil)
@@ -468,7 +481,7 @@ local lastApproachFrame = scheduledBiteAt - 0.01
 assert(rise:Advance(lastApproachFrame) == "Approaching")
 assert(math.abs(rise:GetDeepCatchEntranceTime(lastApproachFrame) - (entrance.EntranceTime - 0.01)) < 1e-8)
 assert(rise:Advance(scheduledBiteAt) == "Bite" and rise.completedNibbles == 0 and rise.nibbles == 0)
-assert(rise:GetDeepCatchEntranceTime(scheduledBiteAt) == nil, "The first-person shot lasted past contact")
+assert(rise:GetDeepCatchEntranceTime(scheduledBiteAt) == nil, "The first-person shot survived the held bite")
 assert(rise:Advance(200) == "Bite" and rise.endsAt == math.huge)
 assert(rise:TryHook(201, true) and rise:Advance(215) == "Struggling")
 local fish = setmetatable({ timeline = rise }, Bite)
@@ -987,6 +1000,12 @@ do
 	fish:Advance(1)
 	egg:Advance(1)
 	assert(math.abs(fish.endsAt - 2.55) < 1e-9 and egg.endsAt == 3)
+	local fishCaught, eggCaught = fish.endsAt, egg.endsAt
+	assert(not fish:CanReturn(fishCaught + 0.5), "Keep fish on display beyond the previous hold")
+	assert(not fish:CanReturn(fishCaught + settings.ShowcaseHold - 0.001))
+	assert(fish:CanReturn(fishCaught + settings.ShowcaseHold))
+	assert(not egg:CanReturn(eggCaught + 0.499) and egg:CanReturn(eggCaught + 0.5),
+		"Keep the egg's existing result timing")
 end
 
 -- 音画反馈共用破水/落位边界；静音或重复更新不能导致补播。

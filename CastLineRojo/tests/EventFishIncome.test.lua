@@ -19,15 +19,17 @@ local income = loadSource(prefix .. "PlotFishIncome.lua", {
 })
 
 local percentageFish = {
-	{ "Fish_001", "Exclusive", 80, "NeonCyber" },
-	{ "Fish_002", "Exclusive", 100, "Flamingo" },
-	{ "Fish_003", "Exclusive", 120, "HellShark" },
-	{ "Fish_004", "Exclusive", 150, "UndeadMegalodon" },
-	{ "Fish_005", "Exclusive", 200, "GalaxyMegalodon" },
-	{ "Fish_901", "Event", 90, "SummertimeElk" },
-	{ "Fish_902", "Event", 120, "CandyJellyfish" },
-	{ "Fish_903", "Event", 150, "PrehistoricTurtle" },
-	{ "Fish_904", "Event", 170, "Dragonfish" },
+	{ "Fish_R_001", "Exclusive", 150, "NeonCyber" },
+	{ "Fish_R_002", "Exclusive", 200, "Flamingo" },
+	{ "Fish_R_003", "Exclusive", 300, "HellShark" },
+	{ "Fish_R_004", "Exclusive", 500, "UndeadMegalodon" },
+	{ "Fish_R_005", "Exclusive", 1000, "GalaxyMegalodon" },
+	{ "Fish_E_001", "Event", 80, "Purplefin" },
+	{ "Fish_E_002", "Event", 100, "BlueMoonfish" },
+	{ "Fish_E_003", "Event", 130, "SummertimeElk" },
+	{ "Fish_E_004", "Event", 160, "CandyJellyfish" },
+	{ "Fish_E_005", "Event", 200, "PrehistoricTurtle" },
+	{ "Fish_E_006", "Event", 250, "Dragonfish" },
 }
 for _, case in ipairs(percentageFish) do
 	local id, rarity, percent, model = table.unpack(case)
@@ -44,26 +46,26 @@ assert(income.GetCpsPrice({ Rarity = "Secret", CpsPrice = 10 }, 1.5, 999999) == 
 
 local data = { Items = {}, PlotPlacements = {} }
 assert(income.GetBestOwnedBaseCps(data) == fishes.Fish_101.CpsPrice)
-data.Items.exclusive = { ItemId = "Fish_005", MutationId = "Golden" }
-data.Items.event = { ItemId = "Fish_904" }
+data.Items.exclusive = { ItemId = "Fish_R_005", MutationId = "Golden" }
+data.Items.event = { ItemId = "Fish_E_006" }
 data.PlotPlacements[1] = "exclusive"
 data.PlotPlacements[2] = "event"
-assert(income.GetBestOwnedBaseCps(data) == 1 and income.GetRate(data) == 4,
+assert(income.GetBestOwnedBaseCps(data) == 1 and income.GetRate(data) == 17,
 	"Neither percentage rarity can become the baseline")
-data.Items.best = { ItemId = "Fish_197", MutationId = "Golden" }
-local bestCps = fishes.Fish_197.CpsPrice
+data.Items.best = { ItemId = "Fish_1508", MutationId = "Golden" }
+local bestCps = fishes.Fish_1508.CpsPrice
 assert(income.GetBestOwnedBaseCps(data) == bestCps,
 	"An unplaced best fish counts, without its mutation multiplier")
-assert(income.GetRate(data) == bestCps * 3 + math.floor(bestCps * 1.7),
+assert(income.GetRate(data) == bestCps * 15 + math.floor(bestCps * 2.5),
 	"Online production adds both fish's scaled income")
 data.Items.best = nil
-assert(income.GetRate(data) == 4, "Losing the best fish lowers income for both percentage rarities")
+assert(income.GetRate(data) == 17, "Losing the best fish lowers income for both percentage rarities")
 data.Items.invalid = { ItemId = "unknown" }
 data.Items.broken = false
 assert(income.GetBestOwnedBaseCps(data) == 1)
 data.LastOnlineTime, data.PendingPlotOfflineCash = 100, 0
 income.PrepareOffline(data, 110)
-assert(data.PendingPlotOfflineCash == 20, "Offline rewards share the percentage CPS formula and the existing 50% rate")
+assert(data.PendingPlotOfflineCash == 85, "Offline rewards share the percentage CPS formula and the existing 50% rate")
 
 local roll = loadSource(prefix .. "FishingRoll.lua", {
 	script = { Parent = {
@@ -80,9 +82,9 @@ local rod={RodID="starter",Rarity="Common",LayoutOrder=1}
 local function hasModel()
 	return true
 end
-local pool = progression.BuildPool({ fishes.Fish_101, fishes.Fish_005, fishes.Fish_901 }, rod, { rod }, hasModel)
+local pool = progression.BuildPool({ fishes.Fish_101, fishes.Fish_R_005, fishes.Fish_E_001 }, rod, { rod }, hasModel)
 assert(#pool==1 and pool[1].fish==fishes.Fish_101,"Activity-only fish never enter normal fishing")
-assert(#progression.BuildPool({ fishes.Fish_901 }, rod, { rod }, hasModel) == 0,
+assert(#progression.BuildPool({ fishes.Fish_E_001 }, rod, { rod }, hasModel) == 0,
 	"Event fish do not supply fallback catches")
 local legacy={FishID="A",LayoutOrder=21}
 local explicit={FishID="B",LuckExponent=0,LayoutOrder=100}

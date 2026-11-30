@@ -218,7 +218,9 @@ local ok, result = xpcall(function()
 							local _, turn = base.Rotation:ToObjectSpace(owner.cameraFrame.Rotation):ToAxisAngle()
 							assert((owner.cameraFrame.Position - base.Position).Magnitude < 0.001, "Struggle eye moved: " .. label)
 							assert(turn <= math.rad(config.Camera.Struggle.FollowDegrees + 0.01), "Struggle turned too far: " .. label)
-							assert(testCamera.FieldOfView == config.Camera.BaitView.Fov, "Struggle changed FOV: " .. label)
+							assert(testCamera.FieldOfView >= config.Camera.BaitView.Fov
+								and testCamera.FieldOfView <= config.Camera.Struggle.FramingMaxFov,
+								"Struggle FOV left its range: " .. label)
 							fixedSamples += 1
 						end
 					else
@@ -257,13 +259,28 @@ local ok, result = xpcall(function()
 
 	local wall = Instance.new("Part")
 	wall.Name, wall.Anchored, wall.Size = "StruggleWall", true, Vector3.new(80, 80, 0.5)
+	local struggle = config.Camera.Struggle
 	local wallSamples = 0
-	for _, case in { { 2, 50 }, { 45, 50 }, { 2, 9 }, { 45, 9 } } do
-		local radius, wallDistance = case[1], case[2]
+	for _, case in {
+		{ radius = 0.5, scale = 1, orbit = 2, wall = 50 },
+		{ radius = 2.5, scale = 1.2, orbit = 3, wall = 50 },
+		{ radius = 45, scale = 1, orbit = 8, wall = 50 },
+		{ radius = 0.5, scale = 1, orbit = 2, wall = 6 },
+		{ radius = 45, scale = 1, orbit = 8, wall = 6 },
+	} do
+		local wallDistance = case.wall
 		wall.Position = target - Vector3.zAxis * wallDistance
 		wall.Parent = worldGeometry
 		for _, viewport in { Vector2.new(1600, 900), Vector2.new(900, 1600) } do
 			local testCamera = { ViewportSize = viewport }
+			local expectedDistance
+			if case.radius == 0.5 then
+				expectedDistance = struggle.MinDistance
+			elseif case.radius == 2.5 then
+				expectedDistance = if viewport.X > viewport.Y then 12 else 19.42
+			else
+				expectedDistance = struggle.SurfaceMaxDistance - struggle.MaxShakeOffset
+			end
 			local probe = setmetatable({
 				folder = folder,
 				root = { CFrame = CFrame.identity },
@@ -280,9 +297,10 @@ local ok, result = xpcall(function()
 				bite = {
 					timeline = { phase = "Struggling", startedAt = 20 },
 					lastPosition = target,
-					halfLength = radius,
-					presentationRadius = radius,
-					scale = 1,
+					halfLength = case.radius,
+					presentationRadius = case.radius,
+					scale = case.scale,
+					motion = { orbitRadius = case.orbit },
 				},
 				_waterTarget = function() return target end,
 				_sampleImpulses = function() return 10, -10, 1, 1, 1, 8 end,
@@ -296,21 +314,27 @@ local ok, result = xpcall(function()
 				probe.bite.lastBaitPosition = contact + Vector3.xAxis * 0.5
 				probe:_updateCamera(20 + index / 60, 1 / 60, testCamera)
 				local renderedPosition = testCamera.CFrame.Position
-				assert((probe.cameraFrame.Position - target).Magnitude <= 20.001, "Base struggle camera exceeded 20 studs")
-				assert((renderedPosition - target).Magnitude <= 24.001, "Final struggle camera exceeded 24 studs")
+				assert((renderedPosition - target).Magnitude <= struggle.SurfaceMaxDistance + 0.001,
+					"Rendered water struggle camera exceeded maximum range")
 				local _, rotation = probe.cameraFrame.Rotation:ToObjectSpace(testCamera.CFrame.Rotation):ToAxisAngle()
 				assert((renderedPosition - probe.cameraFrame.Position).Magnitude <= 0.251, "Combined shake translated too far")
 				assert(rotation <= math.rad(1.51), "Combined shake rotated too far")
 				assert(testCamera.FieldOfView == 60, "Impulse changed fixed struggle FOV")
-				if index > config.Camera.Struggle.EntryBlendTime * 60 then
+				if index > struggle.EntryBlendTime * 60 then
 					local base = probe.struggleView.frame
 					local _, turn = base.Rotation:ToObjectSpace(probe.cameraFrame.Rotation):ToAxisAngle()
+					local distance = (base.Position - target).Magnitude
+					if wallDistance == 6 then
+						assert(distance < expectedDistance, "A wall did not shorten the planned distance")
+					else
+						assert(math.abs(distance - expectedDistance) < 0.015, "Camera did not frame the fish by size")
+					end
 					assert((probe.cameraFrame.Position - base.Position).Magnitude < 0.001, "Fish motion moved the camera eye")
 					assert(turn <= math.rad(config.Camera.Struggle.FollowDegrees + 0.01), "Fish motion turned the camera too far")
 					largestTurn = math.max(largestTurn, turn)
 					contactLeftFrame = contactLeftFrame or screenFraction(testCamera, contact) > 1
 				end
-				if wallDistance == 9 then
+				if wallDistance == 6 then
 					assert(renderedPosition.Z > wall.Position.Z + wall.Size.Z * 0.5 + 0.25, "Final camera crossed the wall")
 				end
 				wallSamples += 1

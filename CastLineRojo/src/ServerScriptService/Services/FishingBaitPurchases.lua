@@ -86,12 +86,6 @@ local function pendingIntent(player, profile, progress)
 	return intent, nil
 end
 
-function Purchases.PrewarmPolicy(player, rod)
-	if Purchases.GetProductId() and rod.BaitsSelect[Config.PaidTier] then
-		task.defer(Policy.Get, player)
-	end
-end
-
 local function preparePrompt(player, rodId, token, isCurrent)
 	local productId = Purchases.GetProductId()
 	local profile = getProfile(player)

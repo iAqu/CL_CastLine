@@ -4,6 +4,7 @@ local Cast = require(storage.Modules.FishingCastSequence)
 local Bite = require(storage.Modules.FishingBiteSequence)
 local Audio = require(storage.Modules.FishingAudio)
 local Water = require(storage.Modules.WaterSurfaceUtil)
+local Effects = require(storage.Modules.FishingWaterEffects)
 local config = require(storage.Modules.FishingConfig)
 local vfx = config.WaterVFX
 local ripplesEnabled = config.WaterRipple.Enabled
@@ -236,7 +237,57 @@ local function checkIdleWaterVFX()
 	assert(ripple.Parent == nil, "Idle VFX survived session teardown")
 end
 
+local function checkBaitBubbles()
+	local owner, surface = create(2, 300)
+	owner.bait.Position = surface - Vector3.yAxis * 0.25
+	Effects.UpdateDive(owner, 0)
+	Effects.UpdateBaitBubbles(owner, surface.Y, false)
+	assert(not owner.baitBubbles, "Bubbles appeared before the entry depth")
+
+	owner.bait.Position = surface - Vector3.yAxis
+	Effects.UpdateBaitBubbles(owner, surface.Y, false)
+	local bubbles = assert(owner.baitBubbles, "Entry bubbles missing")
+	assert(#bubbles.top:GetChildren() == 2, "Template bubbles missing")
+	for _, emitter in bubbles.carrier:GetDescendants() do
+		if emitter:IsA("ParticleEmitter") then
+			assert(emitter.Enabled and emitter.LockedToPart, "Bubbles do not follow the bait")
+			assert(emitter.Speed.Max * emitter.Lifetime.Max <= 2, "Bubbles can rise too far")
+		end
+	end
+	local dive = assert(owner.diveVFX.effect, "Missing dive effect").model
+	assert(not dive.Torso.Attachment3:FindFirstChildWhichIsA("ParticleEmitter"), "Dive cloned duplicate bubbles")
+	Effects.StopDive(owner, 1, false)
+	Effects.StopDive(owner, 1 + config.DiveVFX.FadeTime + 0.01, false)
+	assert(not dive.Parent, "Dive water flow did not finish fading")
+
+	for _, position in { surface - Vector3.yAxis * 300, surface - Vector3.yAxis * 300 + Vector3.xAxis } do
+		owner.bait.Position = position
+		Effects.UpdateBaitBubbles(owner, surface.Y, false)
+		assert(owner.baitBubbles == bubbles, "Bubbles restarted after the water flow faded")
+		near((bubbles.carrier.Position - position).Magnitude, 0)
+		near((bubbles.top.WorldPosition - position - Vector3.yAxis).Magnitude, 0)
+		assert(bubbles.sides[1].Enabled and bubbles.sides[1].Rate == config.DiveVFX.BubbleRate, "Bubble rate changed")
+	end
+
+	owner.baitVisible = false
+	Effects.UpdateBaitBubbles(owner, surface.Y, false)
+	assert(not owner.baitBubbles and not bubbles.carrier.Parent, "Hidden bait left bubbles behind")
+	owner.baitVisible = true
+	Effects.UpdateBaitBubbles(owner, surface.Y, true)
+	local touchBubbles = assert(owner.baitBubbles, "Touch bubbles missing")
+	assert(touchBubbles.sides[1].Rate == config.DiveVFX.BubbleRate * 0.5, "Touch bubble rate changed")
+	owner.bait.Position = surface
+	Effects.UpdateBaitBubbles(owner, surface.Y, true)
+	assert(not owner.baitBubbles and not touchBubbles.carrier.Parent, "Surfaced bait left bubbles behind")
+	owner.bait.Position = surface - Vector3.yAxis
+	Effects.UpdateBaitBubbles(owner, surface.Y, false)
+	local carrier = assert(owner.baitBubbles).carrier
+	owner:Destroy()
+	assert(not owner.baitBubbles and not carrier.Parent, "Cancelled cast left bubbles behind")
+end
+
 local ok, result = xpcall(function()
+	checkBaitBubbles()
 	checkDeepStruggle()
 	checkStruggleSize()
 	local idleEnabled = vfx.IdleEnabled

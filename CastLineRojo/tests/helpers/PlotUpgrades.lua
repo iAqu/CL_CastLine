@@ -4,11 +4,13 @@ local function read(path)
 	f:close()
 	return text
 end
-local rows = assert(loadstring(read("src/ReplicatedFirst/Data/ZonesData.lua")))()
+local rows = assert(loadstring(read("src/ReplicatedFirst/Data/PlotsData.lua")))()
 local replicatedFirst = {
-	WaitForChild = function()
+	WaitForChild = function(_, name)
+		assert(name == "Data", "Expected the ReplicatedFirst data folder")
 		return {
-			WaitForChild = function()
+			WaitForChild = function(_, moduleName)
+				assert(moduleName == "PlotsData", "Expected the PlotsData module")
 				return rows
 			end,
 		}

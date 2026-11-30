@@ -208,10 +208,25 @@ function FishingObserverVisual:_cast(state, now, target, fishConfig)
 	end
 
 	self:_finishCast(now)
+	self.baitLight.Enabled = true
 	local landedFor = flightElapsed - duration
 	if landedFor <= EFFECT_WINDOW and not self.splashed then
 		self.splashed = true
 		WaterEffects.Play(self, now, "WaterVFX", Config.WaterVFX.Entry, target)
+	end
+	local diving = false
+	local diveTime = 0
+	if state.depth and state.depth > 0 then
+		local depth = if state.targetY then target.Y - state.targetY else state.depth
+		diveTime = state.diveTime or Config.GetDiveTime(depth)
+		diving = landedFor < diveTime
+		if diving then
+			self.arc = self.arc or ProjectileMath.CreateArc(self.tip.WorldPosition - Vector3.yAxis * heldLength, target, duration)
+			local speed = math.max(0, -self.arc:VelocityAt(duration).Y) * Config.Landing.DiveEntrySpeedFactor
+			target -= Vector3.yAxis * Config.SampleDive(depth, diveTime, landedFor, speed)
+		else
+			target -= Vector3.yAxis * depth
+		end
 	end
 	local spin = state.initialYaw + duration * 7
 	local shadowBait, shadowBaitScale = self:_updateFishShadow(state.bite, fishConfig, now, target, spin)
@@ -219,7 +234,8 @@ function FishingObserverVisual:_cast(state, now, target, fishConfig)
 		BaitMotion.Apply(self, shadowBait, shadowBaitScale * Config.BaitFlightScale)
 		return
 	end
-	local height = Config.BaitElastic.IdleHeight * math.sin(landedFor * Config.BaitElastic.IdleFrequency)
+	local idleFor = math.max(0, landedFor - Config.GetLandingSettleTime(diveTime))
+	local height = Config.BaitElastic.IdleHeight * math.sin(idleFor * Config.BaitElastic.IdleFrequency)
 	BaitMotion.Apply(
 		self,
 		CFrame.new(target + Vector3.yAxis * height) * CFrame.Angles(0, spin, 0),

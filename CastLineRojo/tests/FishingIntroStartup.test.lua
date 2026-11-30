@@ -256,27 +256,30 @@ caught.sequence.Update = function()
 end
 handoff.controller.testUpdate(caught, caught.caughtAt, 0)
 assert(not caught.sequence.continueLabel.Visible and not caught.hint.Visible)
-handoff.controller.testUpdate(caught, caught.caughtAt + introConfig.SuccessHold, 0)
+local continueAt = caught.caughtAt + introConfig.SuccessHold
+handoff.controller.testUpdate(caught, continueAt - 0.001, 0)
+assert(not caught.sequence.continueLabel.Visible, "Keep the prompt hidden throughout the catch hold")
+handoff.controller.testUpdate(caught, continueAt, 0)
 assert(caught.sequence.continueLabel.Visible and not caught.hint.Visible)
 assert(caught.sequence.continueLabel.Text == "tap to continue", "Keep the regular fishing prompt for mouse and touch")
 handoff.input.PreferredInput = "Gamepad"
-handoff.controller.testUpdate(caught, caught.caughtAt + introConfig.SuccessHold, 0)
+handoff.controller.testUpdate(caught, continueAt, 0)
 assert(caught.sequence.continueLabel.Text == "press A to continue", "Show the gamepad confirmation on the small prompt")
 caught.sequence.Update = function(_, time, dt)
 	table.insert(caughtSamples, { time = time, dt = dt })
 end
 local confirm = { KeyCode = "ButtonA", UserInputType = "Gamepad1" }
-handoff.clock(11.3)
+handoff.clock(continueAt - 0.001)
 handoff.controller:HandleInput(confirm, false)
 assert(not caught.exitRequested, "The minimum catch hold still applies")
-handoff.clock(11.5)
+handoff.clock(continueAt)
 handoff.controller:HandleInput(confirm, true)
 assert(not caught.exitRequested, "Ignore confirmations already consumed by UI")
 handoff.controller:HandleInput(confirm, false)
 handoff.controller:HandleInput(confirm, false)
 assert(caught.exitRequested and handoff.controller:IsPlaying() and handoff.camera.CFrame == "fish closeup",
 	"Keep the input gate in place while dispatching the Continue input")
-handoff.controller.testUpdate(caught, 11.516, 0.016)
+handoff.controller.testUpdate(caught, continueAt + 0.016, 0.016)
 assert(handoff.camera.CameraType == "Custom" and handoff.camera.CFrame == "normal frame" and handoff.camera.FieldOfView == 70,
 	"Cut straight to the normal camera on the first render after confirmation")
 assert(#caughtSamples == 0 and not handoff.controller:IsPlaying() and handoff.attributes.FishingIntroActive == true,

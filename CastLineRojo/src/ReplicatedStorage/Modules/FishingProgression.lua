@@ -207,22 +207,6 @@ function Progression.Record(progress, rodId, fishId, band, isMax)
 	end
 end
 
-function Progression.Quote(rod, baitId, config, productId, credits)
-	local tier = if baitId == "NONE" then 0 else table.find(rod.BaitsSelect, baitId)
-	if not tier or tier > config.PaidTier then
-		return nil
-	end
-	local isPaid = tier == config.PaidTier
-	return {
-		baitId = baitId,
-		tier = tier,
-		price = if tier > 0 and not isPaid then math.round(rod.Price * config.CashMultipliers[tier]) else 0,
-		productId = if isPaid then productId else nil,
-		credits = if isPaid then credits or 0 else 0,
-		available = not isPaid or (credits or 0) > 0 or productId ~= nil,
-	}
-end
-
 function Progression.RollMutation(tier, config, ranges, random)
 	local weights = config.MutationWeights[tier]
 	local sample = random:NextNumber()

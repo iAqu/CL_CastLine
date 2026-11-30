@@ -28,7 +28,7 @@ end
 
 function Grip.Update(character)
 	local barbell = character and character:FindFirstChild("TrainingBarbell")
-	local handle = barbell and barbell:FindFirstChild("Handle")
+	local handle = barbell and barbell:IsA("Model") and barbell.PrimaryPart
 	local joint = handle and handle:FindFirstChild("TrainingGrip")
 	if joint then
 		local c0 = Grip.GetC0(character)

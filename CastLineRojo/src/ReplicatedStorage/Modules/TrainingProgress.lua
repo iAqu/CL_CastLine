@@ -53,6 +53,7 @@ function Progress.Ensure(data, items, levels)
 	local maximum = Progress.GetMaxLevel(levels)
 	training.Level = if finite(training.Level) then math.clamp(math.floor(training.Level), 1, maximum) else 1
 	training.Xp = if finite(training.Xp) then math.max(0, math.floor(training.Xp)) else 0
+	training.StrengthOffset = if finite(training.StrengthOffset) then math.round(training.StrengthOffset) else nil
 	if not items[training.TrainingID] then
 		training.TrainingID = Progress.GetEquipment(items)[1].TrainingID
 	end

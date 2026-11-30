@@ -168,7 +168,7 @@ local function collectCritical()
 	scan(required(find(ReplicatedStorage, "Animation", "Fishing", "CastRod"), "CastRod"))
 	local player = Players.LocalPlayer
 	local gui = player and player:FindFirstChildOfClass("PlayerGui")
-	for _, name in ipairs({ "BaitSelectGui", "CastMeterGui", "FishingSequenceGui", "FishingVignetteGui" }) do
+	for _, name in ipairs({ "CastMeterGui", "FishingSequenceGui", "FishingVignetteGui" }) do
 		scan(required(find(gui, name), name))
 	end
 	required(find(gui, "FishingSequenceGui", "BitePromptTemplate", "Icon"), "BitePromptTemplate.Icon")

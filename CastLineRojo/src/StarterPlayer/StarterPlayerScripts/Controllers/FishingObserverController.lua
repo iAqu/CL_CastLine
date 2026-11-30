@@ -6,6 +6,7 @@ local Workspace = game:GetService("Workspace")
 
 local Modules = ReplicatedStorage.Modules
 local Assets = require(Modules.FishingAssets)
+local BaitInventory = require(Modules.BaitInventory)
 local ObserverState = require(Modules.FishingObserverState)
 local ObserverVisual = require(Modules.FishingObserverVisual)
 local GameplayInputGate = require(Modules.GameplayInputGate)
@@ -16,7 +17,6 @@ local Knit = require(ReplicatedStorage.Packages.Knit)
 
 local data = ReplicatedFirst:WaitForChild("Data")
 local RodsData = require(data:WaitForChild("RodsData"))
-local BaitsData = require(data:WaitForChild("BaitsData"))
 local FishesData = require(data:WaitForChild("FishesData"))
 local EggsData = if PetFeatureConfig.Enabled then require(data:WaitForChild("EggsData")) else {}
 
@@ -31,8 +31,7 @@ local function getPhaseAsset(state)
 		local asset = config and (if isEgg then Assets.GetEgg(config.Model) else Assets.GetFish(config.Model))
 		return asset, config
 	elseif state.phase == "Cast" or state.phase == "Preparing" then
-		local bait = BaitsData[state.baitId]
-		local part, model = Assets.GetBait(if bait then bait.Model else nil)
+		local part, model = BaitInventory.GetAsset(state.baitId or BaitInventory.DefaultId)
 		return model or part
 	end
 	return true

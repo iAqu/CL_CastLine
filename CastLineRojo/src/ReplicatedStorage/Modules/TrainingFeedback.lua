@@ -1,9 +1,10 @@
 -- Presentation-only deltas. Rewards remain entirely server-owned.
 local Progress = require(script.Parent.TrainingProgress)
+local Depth = require(script.Parent.FishingDepth)
 local Feedback = {}
 
-function Feedback.GetChanges(previous, current, levels)
-	local result = { xp = 0, levels = 0, weight = 0 }
+function Feedback.GetChanges(previous, current, levels, rodBoost: number?)
+	local result = { xp = 0, levels = 0, strength = 0 }
 	if not previous or not current.active or not previous.active or current.revision <= previous.revision then
 		return result
 	end
@@ -20,7 +21,10 @@ function Feedback.GetChanges(previous, current, levels)
 	end
 	result.xp = math.max(0, earned)
 	result.levels = current.level - previous.level
-	result.weight = if result.levels > 0 then math.max(0, current.maxCatchWeight - previous.maxCatchWeight) else 0
+	if result.levels > 0 then
+		local offset = current.strengthOffset
+		result.strength = Depth.Strength(current.level, rodBoost, offset) - Depth.Strength(previous.level, rodBoost, offset)
+	end
 	return result
 end
 

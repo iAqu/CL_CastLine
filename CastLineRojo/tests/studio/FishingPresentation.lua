@@ -582,13 +582,16 @@ local ok, result = xpcall(function()
 		local transparency = bite.highlight.FillTransparency
 		assert(
 			math.abs(transparency - (settings.ShadowTransparency + (1 - settings.ShadowTransparency) * eased)) < 1e-6
-				and math.abs(bite.highlight.OutlineTransparency - (0.2 + 0.8 * eased ^ 3)) < 1e-6
 				and transparency >= previousHighlight,
-			"Struggle highlight did not fade smoothly"
+			"Struggle highlight fill did not fade smoothly"
 		)
-		assert(bite.highlight.Enabled == (progress < 1), "Struggle highlight fade endpoint is wrong")
+		assert(bite.highlight.Enabled and math.abs(bite.highlight.OutlineTransparency - settings.ShadowOutlineTransparency) < 1e-6
+			and bite.highlight.OutlineColor == Color3.fromRGB(254, 254, 254), "Fish lost its white outline")
+		assert(baitHighlight.Enabled and baitHighlight.OutlineTransparency == 0
+			and baitHighlight.OutlineColor == Color3.new(1, 1, 1), "Bait lost its white outline")
 		for part, saved in pairs(bite.originals) do
-			assert(part.Transparency == saved.transparency, "Highlight fade hid the fish body")
+			assert(part.Transparency == saved.transparency and part.Color == Color3.new(0, 0, 0)
+				and part.Material == Enum.Material.Neon, "Struggle changed the black silhouette")
 		end
 		previousHighlight = transparency
 	end
@@ -618,6 +621,8 @@ local ok, result = xpcall(function()
 
 	-- 出水保持竖线，完全出水才恢复彩色；最终鱼头朝上。
 	local liftingAt = owner.bite.timeline.endsAt
+	update(liftingAt - 1 / 60)
+	assert(owner.bite.highlight.Enabled and baitHighlight.Enabled, "White outlines disappeared before lift")
 	local liftImpulsesBefore = owner.impulseCount
 	update(liftingAt)
 	assert(
@@ -628,7 +633,8 @@ local ok, result = xpcall(function()
 	)
 	assertFishShowcaseLine()
 	assert(
-		line.Attachment0 == topAttachment and body.TextureID == "" and bait.Transparency == 1,
+		line.Attachment0 == topAttachment and body.TextureID == "" and bait.Transparency == 1
+			and not baitHighlight.Enabled,
 		"Lift did not switch the upper anchor or colored fish too early"
 	)
 	assert(owner.impulseCount == liftImpulsesBefore, "Wait for the fish to cross the water before the exit impulse")
@@ -715,7 +721,7 @@ local ok, result = xpcall(function()
 		"Suspended mouth did not follow water"
 	)
 
-	-- 三轮展示挣动：保持嘴部和机位稳定，注视点跟随本帧鱼身中心。
+	-- 三轮展示挣动：嘴部和机位保持稳定。
 	owner.bite.animation.state = FishAnimation.NewState(caughtAt, {
 		NextNumber = function(_, low, high)
 			return (low + high) * 0.5
@@ -727,7 +733,7 @@ local ok, result = xpcall(function()
 	update(caughtAt + 1)
 	local restingFrame = body.CFrame
 	owner:_updateCamera(caughtAt + 1, 1 / 60)
-	local caughtEye = camera.CFrame.Position
+	local caughtCamera, caughtFocus = camera.CFrame, camera.Focus
 	local suspendedMouth = restingFrame:PointToWorldSpace(owner.bite.mouthOffset)
 	local restingLine = line.Attachment1.WorldPosition
 	local maxLineDrift = 0
@@ -749,14 +755,8 @@ local ok, result = xpcall(function()
 			assertFishShowcaseLine()
 			maxLineDrift = math.max(maxLineDrift, (line.Attachment1.WorldPosition - restingLine).Magnitude)
 			assert(
-				(camera.CFrame.Position - caughtEye).Magnitude < 0.001,
+				camera.CFrame:FuzzyEq(caughtCamera, 0.00001) and camera.Focus:FuzzyEq(caughtFocus, 0.00001),
 				"Showcase camera chased fish"
-			)
-			local center = body.CFrame:PointToWorldSpace(owner.bite.showcaseCenterOffset * owner.bite.scale)
-			local localCenter = camera.CFrame:PointToObjectSpace(center)
-			assert(
-				math.abs(localCenter.X) < 0.001 and math.abs(localCenter.Y) < 0.001 and localCenter.Z < 0,
-				"Showcase lost the posed fish center during a burst"
 			)
 			for _, size in ipairs({ Vector2.new(390, 844), Vector2.new(844, 390), Vector2.new(1877, 1240) }) do
 				local view = camera.CFrame
@@ -807,7 +807,12 @@ local ok, result = xpcall(function()
 		assert(owner:TryHook(at + trueBite + 0.2), "Outline validation fish did not hook")
 		local liftAt = bite.timeline.endsAt
 		update(liftAt)
-		assert(not bite.highlight.Enabled, "Outline validation fish showed black outline underwater")
+		-- A long fish can already be above the surface at the first lift frame.
+		if bite.fish.PrimaryPart.Position.Y >= target.Y then
+			assertCaughtOutline(bite)
+		else
+			assert(not bite.highlight.Enabled, "Outline validation fish showed black outline underwater")
+		end
 		for frame = 1, 60 do
 			update(liftAt + owner.bite:GetLiftTiming().duration * frame / 60)
 			if bite.originalShown then

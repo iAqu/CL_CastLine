@@ -2,8 +2,9 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 local EffectUtil = require(script.Parent.EffectUtil)
 local SoundHelper = require(script.Parent.SoundHelper)
-local WeightFormat = require(script.Parent.WeightFormat)
 local NumberUtil = require(script.Parent.NumberUtil)
+local UiConfettiUtil = require(script.Parent.UiConfettiUtil)
+local LEVEL_UP_CANNON_OPTIONS = { startDelay = 0.12, zIndex = 0 }
 local Effects = {}
 Effects.__index = Effects
 local palette = {
@@ -16,7 +17,7 @@ local palette = {
 }
 
 function Effects.new(gui)
-	return setmetatable({ gui = gui, tweens = {}, objects = {}, random = Random.new() }, Effects)
+	return setmetatable({ gui = gui, tweens = {}, objects = {}, levelPopups = {}, random = Random.new() }, Effects)
 end
 
 function Effects:_tween(object, info, properties)
@@ -51,8 +52,10 @@ end
 function Effects:_expire(object, delay)
 	self.objects[object] = true
 	task.delay(delay, function()
-		self.objects[object] = nil
-		object:Destroy()
+		if self.objects[object] then
+			self.objects[object] = nil
+			object:Destroy()
+		end
 	end)
 end
 
@@ -79,28 +82,36 @@ function Effects:_popup(template, root, value, offset, direction, duration)
 	label.Text, label.PulseScale.Scale = value, 0.3
 	popup.Parent = root
 	self:_expire(popup, duration + 0.2)
-	self:_tween(label.PulseScale, TweenInfo.new(0.25, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 })
-	self:_tween(popup, TweenInfo.new(duration, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-		StudsOffsetWorldSpace = offset + direction,
-	})
+	local popupTweens = {
+		self:_tween(label.PulseScale, TweenInfo.new(0.25, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }),
+		self:_tween(popup, TweenInfo.new(duration, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			StudsOffsetWorldSpace = offset + direction,
+		}),
+	}
+	popup.Destroying:Once(function()
+		for _, tween in ipairs(popupTweens) do
+			tween:Cancel()
+		end
+	end)
 	task.delay(duration * 0.55, function()
 		if not self.objects[popup] then
 			return
 		end
 		local fade = TweenInfo.new(duration * 0.45)
-		self:_tween(label, fade, { TextTransparency = 1 })
-		self:_tween(label.Stroke, fade, { Transparency = 1 })
+		table.insert(popupTweens, self:_tween(label, fade, { TextTransparency = 1 }))
+		table.insert(popupTweens, self:_tween(label.Stroke, fade, { Transparency = 1 }))
 	end)
+	return popup
 end
 
-function Effects:Rep(amount, root)
+function Effects:Rep(amount, root, accent)
 	local camera = workspace.CurrentCamera
 	if amount <= 0 or not camera then
 		return
 	end
 	local angle = self.random:NextNumber(0, math.pi * 2)
 	local direction = camera.CFrame.RightVector * math.cos(angle) + camera.CFrame.UpVector * math.sin(angle)
-	self:_popup(
+	local popup = self:_popup(
 		"XpPopup",
 		root,
 		"+" .. NumberUtil.FormatNumberStartKWithDecimal(amount, 1) .. " XP",
@@ -108,6 +119,96 @@ function Effects:Rep(amount, root)
 		direction * self.random:NextNumber(2.2, 3.4),
 		0.85
 	)
+	if popup and accent then
+		popup.Text.TextColor3 = accent
+	end
+end
+
+function Effects:_clearBonusCharacter()
+	local visual = self.bonusCharacter
+	if not visual then
+		return
+	end
+	self.bonusCharacter = nil
+	if visual.baseScale and visual.character.Parent then
+		visual.character:ScaleTo(visual.baseScale)
+	end
+	visual.highlight:Destroy()
+end
+
+function Effects:UpdateBonusCharacter()
+	local visual = self.bonusCharacter
+	if not visual then
+		return
+	end
+	local now = workspace:GetServerTimeNow()
+	if now >= visual.endsAt or not visual.character.Parent then
+		self:_clearBonusCharacter()
+		return
+	end
+
+	local elapsed = now - visual.startedAt
+	if visual.baseScale then
+		local riseTime, settleTime = 0.12, 0.40
+		if elapsed < riseTime then
+			local progress = TweenService:GetValue(elapsed / riseTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+			visual.character:ScaleTo(visual.baseScale * (1 + 0.14 * progress))
+		elseif elapsed < riseTime + settleTime then
+			local progress = TweenService:GetValue(
+				(elapsed - riseTime) / settleTime,
+				Enum.EasingStyle.Elastic,
+				Enum.EasingDirection.Out
+			)
+			visual.character:ScaleTo(visual.baseScale * (1 + 0.14 * (1 - progress)))
+		else
+			visual.character:ScaleTo(visual.baseScale)
+			visual.baseScale = nil
+		end
+	end
+
+	local wave = 0.5 + 0.5 * math.cos(elapsed * 2 * math.pi / 1.05)
+	local fade = math.clamp((visual.endsAt - now) / 0.22, 0, 1)
+	visual.highlight.FillTransparency = 1 - fade * (0.05 + 0.13 * wave)
+	visual.highlight.OutlineTransparency = 1 - fade * (0.34 + 0.55 * wave)
+end
+
+function Effects:Bonus(root, endsAt)
+	self:_clearBonusCharacter()
+	local flash = Instance.new("Frame")
+	flash.Name = "TrainingBonusFlash"
+	flash.Size = UDim2.fromScale(1, 1)
+	flash.BackgroundColor3 = Color3.fromRGB(255, 220, 90)
+	flash.BackgroundTransparency = 0.28
+	flash.BorderSizePixel = 0
+	flash.ZIndex = 8
+	local corner = self.gui.XPBar.Track:FindFirstChildOfClass("UICorner")
+	if corner then
+		corner:Clone().Parent = flash
+	end
+	flash.Parent = self.gui.XPBar.Track
+	self:_tween(flash, TweenInfo.new(0.25), { BackgroundTransparency = 1 })
+	self:_expire(flash, 0.25)
+
+	local character = root and root.Parent
+	if character then
+		local highlight = Instance.new("Highlight")
+		highlight.Name = "TrainingBonusHighlight"
+		highlight.Adornee = character
+		highlight.DepthMode = Enum.HighlightDepthMode.Occluded
+		highlight.FillColor = Color3.fromRGB(255, 220, 90)
+		highlight.FillTransparency = 0.82
+		highlight.OutlineColor = Color3.fromRGB(255, 242, 170)
+		highlight.OutlineTransparency = 0.11
+		-- The locked avatar already contains its welded barbell, so scale both together from the original baseline.
+		self.bonusCharacter = {
+			character = character,
+			highlight = highlight,
+			startedAt = workspace:GetServerTimeNow(),
+			endsAt = endsAt,
+			baseScale = character:GetScale(),
+		}
+		highlight.Parent = character
+	end
 end
 
 function Effects:_playLevelUpEffect(root)
@@ -133,24 +234,18 @@ function Effects:_playLevelUpEffect(root)
 	end
 end
 
-function Effects:LevelUp(weight, root)
-	self:_popup("LevelPopup", root, "LEVEL UP!", Vector3.new(0, 4.2, 0), Vector3.new(0, 1.3, 0), 1.6)
-	self:_popup(
-		"WeightPopup",
-		root,
-		"Max Catch +" .. WeightFormat.FormatKg(weight),
-		Vector3.new(0, 3.1, 0),
-		Vector3.new(0, 1.3, 0),
-		1.6
-	)
-	local layer = self.gui.Effects
+function Effects:_playExperienceConfetti()
+	local layer = UiConfettiUtil.getCanvas(self.gui.Effects)
+	if not layer then
+		return
+	end
 	local bar = self.gui.XPBar
 	local center = bar.AbsolutePosition + bar.AbsoluteSize / 2 - layer.AbsolutePosition
 	for _ = 1, 26 do
 		local piece = self.gui.Templates.ConfettiPiece:Clone()
 		piece.Visible = true
 		piece.Position = UDim2.fromOffset(center.X, center.Y)
-		piece.Size = UDim2.fromOffset(self.random:NextInteger(8, 14), self.random:NextInteger(8, 14))
+		UiConfettiUtil.setPieceSize(piece, Vector2.new(self.random:NextInteger(8, 14), self.random:NextInteger(8, 14)))
 		piece.BackgroundColor3 = palette[self.random:NextInteger(1, #palette)]
 		piece.Rotation = self.random:NextInteger(0, 360)
 		piece.Parent = layer
@@ -164,12 +259,39 @@ function Effects:LevelUp(weight, root)
 			Rotation = piece.Rotation + self.random:NextInteger(-360, 360),
 		})
 	end
+end
+
+function Effects:LevelUp(strength, root)
+	for _, popup in ipairs(self.levelPopups) do
+		if self.objects[popup] then
+			self.objects[popup] = nil
+			popup:Destroy()
+		end
+	end
+	self.levelPopups = {
+		self:_popup("LevelPopup", root, "LEVEL UP!", Vector3.new(0, 4.2, 0), Vector3.new(0, 1.3, 0), 1.6),
+		self:_popup(
+			"WeightPopup",
+			root,
+			"Power +" .. NumberUtil.FormatNumberStartKWithDecimal(strength, 1),
+			Vector3.new(0, 3.1, 0),
+			Vector3.new(0, 1.3, 0),
+			1.6
+		),
+	}
+	self:_playExperienceConfetti()
+	UiConfettiUtil.clear(self.gui)
+	UiConfettiUtil.play(self.gui, "sideCannons", LEVEL_UP_CANNON_OPTIONS)
 	self:_playLevelUpEffect(root)
 end
 
 function Effects:Clear()
+	self:_clearBonusCharacter()
+	UiConfettiUtil.clear(self.gui)
+	UiConfettiUtil.clear(self.gui.Effects)
 	local tweens, objects = self.tweens, self.objects
 	self.tweens, self.objects = {}, {}
+	table.clear(self.levelPopups)
 	for tween in pairs(tweens) do
 		tween:Cancel()
 	end

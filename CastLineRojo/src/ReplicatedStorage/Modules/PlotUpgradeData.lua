@@ -1,5 +1,5 @@
 local ReplicatedFirst = game:GetService("ReplicatedFirst")
-local rows = require(ReplicatedFirst:WaitForChild("Data"):WaitForChild("ZonesData"))
+local rows = require(ReplicatedFirst:WaitForChild("Data"):WaitForChild("PlotsData"))
 
 local levels = {}
 local maxLevel = 0

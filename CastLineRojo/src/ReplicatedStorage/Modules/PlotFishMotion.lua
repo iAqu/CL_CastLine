@@ -1,8 +1,8 @@
 local HttpService = game:GetService("HttpService")
-local Workspace = game:GetService("Workspace")
 
 local FishingAssets = require(script.Parent.FishingAssets)
 local ItemStatUtil = require(script.Parent.ItemStatUtil)
+local PlotWorkspaceUtil = require(script.Parent.PlotWorkspaceUtil)
 
 local PlotFishMotion = {
 	FOLDER_NAME = "PlacedFish",
@@ -67,28 +67,6 @@ local function isInsideXZ(position: Vector3, half: Vector3): boolean
 	return math.abs(position.X) <= half.X and math.abs(position.Z) <= half.Z
 end
 
-local function findHomeLot(plot: Instance): BasePart?
-	local spawn = plot:FindFirstChild("AreaSpawnPoint")
-	local map = Workspace:FindFirstChild("RoundPondPrototype")
-	local homes = map and map:FindFirstChild("Homes")
-	if not spawn or not spawn:IsA("BasePart") or not homes then
-		return nil
-	end
-
-	-- The map's Home models and the gameplay Plot models use different slot numbers.
-	local matchingLot
-	for _, home in homes:GetChildren() do
-		local lot = home:FindFirstChild("HomeLot")
-		if lot and lot:IsA("BasePart") and isInsideXZ(lot.CFrame:PointToObjectSpace(spawn.Position), lot.Size * 0.5) then
-			if matchingLot then
-				return nil
-			end
-			matchingLot = lot
-		end
-	end
-	return matchingLot
-end
-
 function PlotFishMotion.GetEntry(boundary: BasePart, root: BasePart, plot: Instance?): Vector3?
 	local position = boundary.CFrame:PointToObjectSpace(root.Position)
 	local half = boundary.Size * 0.5
@@ -96,7 +74,10 @@ function PlotFishMotion.GetEntry(boundary: BasePart, root: BasePart, plot: Insta
 		return nil
 	end
 	if not isInsideXZ(position, half) then
-		local lot = plot and findHomeLot(plot)
+		if not plot then
+			return nil
+		end
+		local _, lot = PlotWorkspaceUtil.getHomeForPlot(plot, PlotWorkspaceUtil.getHomes())
 		if not lot or not isInsideXZ(lot.CFrame:PointToObjectSpace(root.Position), lot.Size * 0.5) then
 			return nil
 		end

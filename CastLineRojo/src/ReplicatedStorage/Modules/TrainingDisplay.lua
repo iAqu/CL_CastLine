@@ -1,35 +1,58 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Spot = require(script.Parent.TrainingSpotUtil)
 local Display = {}
-local padStatesByPlot = {}
+local statesByPlot = {}
+
+local RACK_DISTANCE = 2
+
+function Display.GetTemplates(item)
+	local modelName = item.Model
+	local suffix = type(modelName) == "string" and modelName:match("^Barbell_(%d+)$")
+	if not suffix then
+		return nil
+	end
+	local models = ReplicatedStorage:FindFirstChild("Models")
+	local folder = models and models:FindFirstChild("Barbell_new")
+	local pair = folder and folder:FindFirstChild(modelName)
+	if not pair or not pair:IsA("Folder") then
+		return nil
+	end
+	local bar = pair:FindFirstChild(modelName)
+	local rack = pair:FindFirstChild("BarbellRack_" .. suffix)
+	if
+		bar and bar:IsA("Model") and bar.Archivable and bar.PrimaryPart
+		and rack and rack:IsA("Model") and rack.Archivable
+		and rack:FindFirstChildWhichIsA("BasePart", true)
+	then
+		return bar, rack
+	end
+	return nil
+end
 
 local function clearIdle(state)
 	if state.idleModel then
 		state.idleModel:Destroy()
 		state.idleModel = nil
 	end
-	state.idleTrainingId = nil
 end
 
-local function clearPad(state)
-	if state.padModel then
-		padStatesByPlot[state.padPlot] = nil
-		local anchor = state.padAnchor
-		if anchor.Parent and anchor.Transparency == 1 then
-			anchor.Transparency = state.padAnchorTransparency
-		end
-		state.padModel:Destroy()
+local function clearRack(state)
+	clearIdle(state)
+	if state.rackModel then
+		state.rackModel:Destroy()
 	end
-	state.padModel, state.padPlot, state.padTemplate = nil, nil, nil
-	state.padAnchor, state.padAnchorTransparency = nil, nil
+	state.rackModel, state.rackTemplate, state.barTemplate, state.rackAnchor = nil, nil, nil, nil
 end
 
 function Display.Clear(state)
-	clearIdle(state)
-	clearPad(state)
+	if state.displayPlot and statesByPlot[state.displayPlot] == state then
+		statesByPlot[state.displayPlot] = nil
+	end
+	state.displayPlot = nil
+	clearRack(state)
 end
 
-local function cloneDisplay(template, name, player, item, frame, alignTop)
+local function cloneDisplay(template, name, player, item)
 	if not template or not template:IsA("Model") then
 		return nil
 	end
@@ -47,73 +70,98 @@ local function cloneDisplay(template, name, player, item, frame, alignTop)
 			part:Destroy()
 		end
 	end
-	model:PivotTo(frame)
-	local box, size = model:GetBoundingBox()
-	local edge = box.Position.Y + (if alignTop then size.Y / 2 else -size.Y / 2)
-	model:PivotTo(model:GetPivot() + Vector3.yAxis * (frame.Position.Y - edge))
 	return model
 end
 
-local function syncPad(state, plot, anchor, player, item, models)
-	-- A newly assigned owner can sync before the previous owner's next scan.
-	local previousState = padStatesByPlot[plot]
-	if previousState and previousState ~= state then
-		clearPad(previousState)
-	end
-	local suffix = item.Model:match("^Barbell_(%d+)$")
-	local folder = models and models:FindFirstChild("TrainingPads")
-	local template = folder and suffix and folder:FindFirstChild("TrainingPad_" .. suffix)
-	local pad = state.padModel
+local function halfExtent(frame, size, direction)
+	local axis = frame:VectorToObjectSpace(direction)
+	return 0.5 * (math.abs(axis.X) * size.X + math.abs(axis.Y) * size.Y + math.abs(axis.Z) * size.Z)
+end
+
+local function alignBottom(model, height)
+	local box, size = model:GetBoundingBox()
+	local halfHeight = halfExtent(box, size, Vector3.yAxis)
+	model:PivotTo(model:GetPivot() + Vector3.yAxis * (height - box.Position.Y + halfHeight))
+end
+
+local function syncRack(state, plot, anchor, player, item, frame)
+	local barTemplate, rackTemplate = Display.GetTemplates(item)
+	local rack = state.rackModel
 	if
-		template
-		and pad
-		and pad.Parent == plot
-		and state.padAnchor == anchor
-		and state.padTemplate == template
-		and pad:GetAttribute("TrainingID") == item.TrainingID
+		rackTemplate
+		and rack
+		and rack.Parent == plot
+		and state.rackAnchor == anchor
+		and state.rackTemplate == rackTemplate
+		and state.barTemplate == barTemplate
+		and rack:GetAttribute("TrainingID") == item.TrainingID
 	then
-		return
+		return rack, barTemplate, rackTemplate
 	end
-	clearPad(state)
-	if not template then
-		return
+	clearRack(state)
+	if not rackTemplate then
+		return nil
 	end
-	pad = cloneDisplay(template, "TrainingPadDisplay", player, item, Spot.MarkerCFrame(plot), true)
-	if pad then
-		pad.Parent = plot
-		padStatesByPlot[plot] = state
-		state.padModel, state.padPlot, state.padTemplate = pad, plot, template
-		state.padAnchor, state.padAnchorTransparency = anchor, anchor.Transparency
-		anchor.Transparency = 1
+
+	local towardGround = Spot.TowardGround(plot, anchor.Position)
+	-- Keep the rack parallel to the pad, with its back on the Ground side.
+	local rackFacing = frame
+	if towardGround:Dot(frame.LookVector) > 0 then
+		rackFacing *= CFrame.Angles(0, math.pi, 0)
 	end
+	local towardEdge = Spot.TowardGroundEdge(plot, anchor.Position) or towardGround
+	local rackFrame = rackFacing + towardEdge * RACK_DISTANCE
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { anchor }
+	params.IgnoreWater, params.RespectCanCollide = true, true
+	local hit = workspace:Raycast(rackFrame.Position + Vector3.yAxis * 2.5, -Vector3.yAxis * 8, params)
+	if not hit or hit.Normal.Y < 0.95 then
+		return nil
+	end
+	rack = cloneDisplay(rackTemplate, "TrainingRackDisplay", player, item)
+	if not rack then
+		return nil
+	end
+	rack:PivotTo(rackFrame)
+	alignBottom(rack, hit.Position.Y)
+	rack.Parent = plot
+	state.rackModel, state.rackTemplate, state.barTemplate, state.rackAnchor = rack, rackTemplate, barTemplate, anchor
+	return rack, barTemplate, rackTemplate
 end
 
 function Display.Sync(state, plot, player, item)
-	if not plot or plot:GetAttribute("OwnerUserId") ~= player.UserId then
+	local anchor = plot and plot:FindFirstChild("TrainingAnchor")
+	if not anchor or not anchor:IsA("BasePart") or plot:GetAttribute("OwnerUserId") ~= player.UserId then
 		Display.Clear(state)
 		return
 	end
-	local anchor = plot:FindFirstChild("TrainingAnchor")
-	if not anchor or not anchor:IsA("BasePart") then
+	if state.displayPlot ~= plot then
 		Display.Clear(state)
-		return
+		local previousState = statesByPlot[plot]
+		if previousState then
+			Display.Clear(previousState)
+		end
+		statesByPlot[plot], state.displayPlot = state, plot
 	end
-	local models = ReplicatedStorage:FindFirstChild("Models")
-	syncPad(state, plot, anchor, player, item, models)
-	if state.active then
+
+	local frame = Spot.MarkerCFrame(plot)
+	local rack, barTemplate, rackTemplate = syncRack(state, plot, anchor, player, item, frame)
+	if state.active or not rack then
 		clearIdle(state)
 		return
 	end
-	if state.idleModel and state.idleModel.Parent == plot and state.idleTrainingId == item.TrainingID then
+	if state.idleModel and state.idleModel.Parent == plot then
 		return
 	end
 	clearIdle(state)
-	local folder = models and models:FindFirstChild("Barbell")
-	local template = folder and folder:FindFirstChild(item.Model)
-	local model = cloneDisplay(template, "TrainingBarbellDisplay", player, item, Spot.MarkerCFrame(plot), false)
+	local model = cloneDisplay(barTemplate, "TrainingBarbellDisplay", player, item)
 	if model then
+		local seat = rackTemplate:GetPivot():ToObjectSpace(barTemplate:GetPivot())
+		local rearOffset = if item.LayoutOrder <= 4 then 0.02 else 0.06
+		model:PivotTo(rack:GetPivot() * (seat + Vector3.zAxis * rearOffset))
 		model.Parent = plot
-		state.idleModel, state.idleTrainingId = model, item.TrainingID
+		state.idleModel = model
 	end
 end
 

@@ -11,6 +11,7 @@ local ProfileService = require(ServerScriptService.Libs.ProfileService)
 local LogHelper = require(ReplicatedStorage.Modules.LogHelper)
 local PlotFishIncome = require(ReplicatedStorage.Modules.PlotFishIncome)
 local PlotPlacementUtil = require(ReplicatedStorage.Modules.PlotPlacementUtil)
+local BaitInventory = require(ReplicatedStorage.Modules.BaitInventory)
 local RodInventory = require(ReplicatedStorage.Modules.RodInventory)
 local FishingOnboarding = require(ReplicatedStorage.Modules.FishingOnboarding)
 
@@ -251,50 +252,67 @@ local function migratePlotHome(playerData)
         playerData.LastPlotSlotId = playerData.LastFarmSlotId
     end
     local items = if typeof(playerData.Items) == "table" then playerData.Items else {}
-    playerData.PlotPlacements = PlotPlacementUtil.Reconcile(playerData.PlotPlacements, items, capacity)
+    local fishes = require(ReplicatedFirst.Data.FishesData)
+    playerData.PlotPlacements = PlotPlacementUtil.Reconcile(playerData.PlotPlacements, items, capacity, fishes)
 end
 
-local function reconcileFishingOnboarding(data, seedStudioOnboarding)
+local function reconcileFishingOnboarding(data, firstSession)
 	local progress = data.FishingOnboarding
-	local seed = seedStudioOnboarding and progress == nil
-	if not seed and (not progress or progress.Stage ~= "FirstCatch") then
-		return
-	end
-
-	local config = require(ReplicatedStorage.Modules.FishingIntroConfig)
-	local fishes = require(ReplicatedFirst.Data.FishesData)
-	if type(data.Items) ~= "table" then
-		data.Items = {}
-	end
-	local version = if seed then config.Version else math.max(1, tonumber(data.FishingIntroVersion) or 0)
-	local uid = config.RewardUidPrefix .. tostring(version)
-	if seed then
-		data.Items[uid] = { ItemId = config.StarterFishId, Weight = fishes[config.StarterFishId].DefaultWeight }
-		data.FishingIntroVersion = config.Version
-		data.FishingOnboarding = { Stage = "PlaceFish", FishUid = uid }
-		return
-	end
-
-	local function isFish(record)
-		local weight = type(record) == "table" and tonumber(record.Weight)
-		return weight and weight > 0 and weight < math.huge and fishes[record.ItemId] ~= nil
-	end
-	local starter = data.Items[uid]
-	if isFish(starter) and starter.ItemId == config.StarterFishId then
-		if PlotPlacementUtil.IsPlaced(data.PlotPlacements, uid) then
-			progress.Stage, progress.FishUid = "Train", nil
-		else
-			progress.Stage, progress.FishUid = "PlaceFish", uid
+	if not progress then
+		if firstSession and (tonumber(data.FishingIntroVersion) or 0) == 0 then
+			data.FishingOnboarding = { Version = FishingOnboarding.Version, Stage = "FirstCatch" }
 		end
-	else
-		progress.Stage, progress.FishUid = "Train", nil
-		for itemUid, record in pairs(data.Items) do
-			if type(itemUid) == "string" and isFish(record) and not PlotPlacementUtil.IsPlaced(data.PlotPlacements, itemUid) then
-				progress.Stage = "PlaceFish"
-				break
+		return
+	end
+	if not FishingOnboarding.IsActiveStage(progress.Stage) then
+		return
+	end
+
+	if progress.Stage == "FirstCatch" and progress.Version ~= FishingOnboarding.Version then
+		local config = require(ReplicatedStorage.Modules.FishingIntroConfig)
+		local fishes = require(ReplicatedFirst.Data.FishesData)
+		local uid = config.RewardUidPrefix .. tostring(math.max(1, tonumber(data.FishingIntroVersion) or 0))
+		local items = data.Items or {}
+		local function isFish(record)
+			local weight = type(record) == "table" and tonumber(record.Weight)
+			return weight and weight > 0 and weight < math.huge and fishes[record.ItemId] ~= nil
+		end
+		local starter = items[uid]
+		if isFish(starter) and starter.ItemId == config.StarterFishId then
+			if PlotPlacementUtil.IsPlaced(data.PlotPlacements, uid) then
+				progress.Stage, progress.FishUid = "Train", nil
+			else
+				progress.Stage, progress.FishUid = "PlaceFish", uid
+			end
+		else
+			for itemUid, record in pairs(items) do
+				if type(itemUid) == "string" and isFish(record) then
+					if PlotPlacementUtil.IsPlaced(data.PlotPlacements, itemUid) then
+						progress.Stage, progress.FishUid = "Train", nil
+						break
+					end
+					progress.Stage, progress.FishUid = "PlaceFish", itemUid
+				end
 			end
 		end
 	end
+
+	local stage = progress.Stage
+	local training = data.Training
+	if stage == "Train" or stage == "StopTraining" then
+		if training.Level >= FishingOnboarding.TrainingLevel then
+			progress.Stage = if training.ResumeActive then "StopTraining" else "RodReward"
+		else
+			progress.Stage = "Train"
+		end
+	end
+	if progress.Stage == "RodReward" or progress.Stage == "FinalCatch" then
+		local rods = require(ReplicatedFirst.Data.RodsData)
+		local rod = rods[RodInventory.GetEquippedId(data)]
+		progress.Stage = if FishingOnboarding.IsUpgradedRod(rod, rods[FishingOnboarding.RewardRodId])
+			then "FinalCatch" else "RodReward"
+	end
+	progress.Version = FishingOnboarding.Version
 end
 
 function PlayerDataService:GetProfile(player: Player)
@@ -789,14 +807,15 @@ function PlayerDataService:LoadProfile(player: Player)
     profile:Reconcile()
     require(ReplicatedStorage.Modules.FishingProgression).Ensure(profile.Data, profile.MetaData.SessionLoadCount > 1)
     RodInventory.Reconcile(profile.Data)
+    player:SetAttribute("EquippedBaitId", BaitInventory.Reconcile(profile.Data))
     migrateRemovedLegacyFields(profile.Data)
 	require(ReplicatedStorage.Modules.PetInventory).Reconcile(profile.Data, require(ReplicatedFirst.Data.PetsData))
 	require(ReplicatedStorage.Modules.EggInventory).Reconcile(profile.Data, require(ReplicatedFirst.Data.EggsData))
     migratePlotHome(profile.Data)
-	reconcileFishingOnboarding(profile.Data, studioOnboardingTest and profile.MetaData.SessionLoadCount == 1)
 	require(ReplicatedStorage.Modules.TrainingProgress).Ensure(
 		profile.Data, require(ReplicatedFirst.Data.TrainingData), require(ReplicatedFirst.Data.TrainingLevelsData)
 	)
+	reconcileFishingOnboarding(profile.Data, profile.MetaData.SessionLoadCount == 1)
     sanitizeSettings(profile.Data)
     sanitizeHotbarLayout(profile.Data)
 

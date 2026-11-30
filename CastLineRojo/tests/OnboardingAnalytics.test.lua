@@ -12,7 +12,7 @@ local function loadService(studio)
 	local services = {
 		AnalyticsService = {
 			LogFunnelStepEvent = function(_, player, funnel, sessionId, step, name, fields)
-				assert(funnel == "CL_Onboarding" and sessionId == "")
+				assert((funnel == "CL_Onboarding" or funnel == "CL_Onboarding_Dock_v2") and sessionId == "")
 				if step == rejected then
 					error("Simulated analytics failure")
 				end
@@ -235,14 +235,45 @@ assert(normal.analytics[1][2] == "CL_FishingCast_v1" and normal.analytics[1][3] 
 assert(normal.analytics[2][2] == "CL_FishingCatch_v1" and normal.analytics[2][3] == normal.lastOptions.Weight)
 assert(normal.analytics[3][2] == "CL_FishWeight_v1" and normal.analytics[3][4] == normal.lastFish)
 
-local free = fishingHarness()
-free.newAnalyticsPlayer = true
-free.profile.Data.FishingOnboarding = { Stage = "FinalCatch" }
-free.profile.Data.EquippedRodId = "Rod_102"
-free.profile.Data.Wins = 0
-free.begin("NONE")
-free.cast()
-assert(free.hook().ok and free.profile.Data.FishingOnboarding.Stage == "FinalCatch")
-assert(#free.analytics == 2 and free.analytics[1][2] == "FinalCatchStarted")
-assert(free.analytics[2][1] == "Detail" and free.analytics[2][3] == "FreePracticeSelected")
-assert(free.fireBiteTimer == nil)
+local dock, dockEvents, dockSignals, _, pumpDock = loadService(false)
+local dockPlayer = player()
+local dockProfile = profile(1, { FishingOnboarding = { Stage = "FirstCatch", Version = 2 } })
+dock:Initialize(dockPlayer, dockProfile)
+dock:Step(dockPlayer, "IntroClaimed")
+pumpDock()
+assert(#dockEvents == 0, "Do not start the dock funnel until the first cast is accepted")
+dockSignals.guide(dockPlayer, "FirstDockRoute")
+for _, step in {
+	"FirstCatchCast", "FirstCatchCaught", "FishPlaced", "TrainingEnded",
+	"RodReady", "FinalCatchCast", "FinalCatchCaught",
+} do
+	dock:Step(dockPlayer, step)
+	dock:Step(dockPlayer, step)
+end
+for _ = 1, 8 do pumpDock() end
+local dockCount, dockDetail = 0, false
+for _, event in dockEvents do
+	if event.step then
+		dockCount += 1
+		assert(event.funnel == "CL_Onboarding_Dock_v2" and event.step == dockCount)
+		if event.step == 1 then
+			assert(event.fields.Field1 == "New" and event.fields.Field2 == "FirstCatch")
+		end
+	else
+		dockDetail = event.name == "CL_OnboardingDetail_Dock_v2" and event.fields.Field2 == "FirstDockRoute"
+	end
+end
+assert(dockCount == 7 and dockDetail and dockProfile.Data.OnboardingAnalytics == nil)
+
+dockSignals.leave(dockPlayer)
+local resumedDock = player()
+local oldFunnel = { Sent = 15 }
+dock:Initialize(resumedDock, profile(2, {
+	FishingOnboarding = { Stage = "FinalCatch", Version = 2 },
+	OnboardingAnalytics = oldFunnel,
+}))
+dock:Step(resumedDock, "FinalCatchCast")
+pumpDock()
+pumpDock()
+assert(dockEvents[#dockEvents - 1].fields.Field1 == "Resumed" and dockEvents[#dockEvents].step == 6)
+assert(oldFunnel.Sent == 15, "Migration cannot mutate the original funnel cursor")

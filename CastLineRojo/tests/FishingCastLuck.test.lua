@@ -74,7 +74,7 @@ event.activeEvent = nil
 event.now = event.round.retryAt + 0.1
 event.round = event.client:NextRound(event.player, event.token, event.round.round)
 assert(event.round.fishId == "Event" and event.hook().ok)
-assert(event.profile.Data.FishingProgress.Count == 0 and event.profile.Data.FishingProgress.Rods.Rod_101.MissHigh == 0)
+assert(event.profile.Data.FishingProgress.Count == 0 and next(event.profile.Data.FishingProgress.Rods) == nil)
 event.cancel()
 event.reload()
 event.begin("NONE")

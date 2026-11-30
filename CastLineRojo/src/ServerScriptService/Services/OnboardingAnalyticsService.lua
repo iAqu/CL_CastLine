@@ -11,6 +11,8 @@ local Service = Knit.CreateService({
 
 local FUNNEL = "CL_Onboarding"
 local DETAIL_EVENT = "CL_OnboardingDetail"
+local DOCK_FUNNEL = "CL_Onboarding_Dock_v2"
+local DOCK_DETAIL_EVENT = "CL_OnboardingDetail_Dock_v2"
 local IS_STUDIO = RunService:IsStudio()
 local CUSTOM_FIELD_1 = Enum.AnalyticsCustomFieldKeys.CustomField01.Name
 local CUSTOM_FIELD_2 = Enum.AnalyticsCustomFieldKeys.CustomField02.Name
@@ -50,7 +52,29 @@ local resumeSteps = {
 	FinalCatch = stepIndex.FinalCatchStarted,
 }
 
+local dockSteps = {
+	{ "FirstCatchCast", "Dock onboarding entered" },
+	{ "FirstCatchCaught", "First dock fish granted" },
+	{ "FishPlaced", "First fish placed" },
+	{ "TrainingEnded", "Training level 3 reached and stopped" },
+	{ "RodReady", "Upgraded rod equipped" },
+	{ "FinalCatchCast", "Upgraded rod cast accepted" },
+	{ "FinalCatchCaught", "Dock onboarding completed" },
+}
+local dockStepIndex = {}
+for index, step in ipairs(dockSteps) do
+	dockStepIndex[step[1]] = index
+end
+local dockResumeSteps = {
+	PlaceFish = dockStepIndex.FishPlaced,
+	Train = dockStepIndex.TrainingEnded,
+	StopTraining = dockStepIndex.TrainingEnded,
+	RodReward = dockStepIndex.RodReady,
+	FinalCatch = dockStepIndex.FinalCatchCast,
+}
+
 local guideStages = {
+	FirstDockRoute = "FirstCatch",
 	BackpackPrompt = "PlaceFish",
 	HoldFishPrompt = "PlaceFish",
 	FishHeld = "PlaceFish",
@@ -123,20 +147,24 @@ function Service:Initialize(player, profile)
 	if sessions[player] then
 		return
 	end
-	local saved = profile.Data.OnboardingAnalytics
 	local progress = profile.Data.FishingOnboarding
 	local stage = progress and progress.Stage
-	local resumeStep = resumeSteps[stage]
-	if not saved and (resumeStep or (stage == nil and profile.MetaData.SessionLoadCount == 1)) then
+	local dock = progress ~= nil and progress.Version == 2
+	local dataKey = if dock then "DockOnboardingAnalytics" else "OnboardingAnalytics"
+	local checkpoints = if dock then dockResumeSteps else resumeSteps
+	local saved = profile.Data[dataKey]
+	local resumeStep = checkpoints[stage]
+	local isNew = profile.MetaData.SessionLoadCount == 1
+	if not saved and (resumeStep or (if dock then stage == "FirstCatch" else stage == nil and isNew)) then
 		saved = {
 			Observed = {},
 			Sent = 0,
 			Details = {},
-			Source = if resumeStep then "Resumed" else "New",
+			Source = if resumeStep or (dock and not isNew) then "Resumed" else "New",
 			EntryStage = stage or "Intro",
 		}
 		if not IS_STUDIO then
-			profile.Data.OnboardingAnalytics = saved
+			profile.Data[dataKey] = saved
 		end
 	elseif saved and IS_STUDIO then
 		saved = table.clone(saved)
@@ -146,18 +174,26 @@ function Service:Initialize(player, profile)
 	sessions[player] = {
 		Profile = profile,
 		Onboarding = saved,
+		Dock = dock,
 		ClientTokens = 16,
 		ClientAt = os.clock(),
 		Events = if IS_STUDIO then {} else nil,
 	}
-	self:Step(player, "ProfileReady")
+	if not dock then
+		self:Step(player, "ProfileReady")
+	elseif resumeStep and saved.Sent == 0 then
+		-- Establish a cohort anchor for checkpoints reached before the dock funnel was introduced.
+		self:Step(player, "FirstCatchCast")
+	end
 end
 
 function Service:Step(player, step)
 	local session = activeSession(player)
-	local index = stepIndex[step]
-	if session and session.Onboarding and index then
-		session.Onboarding.Observed[step] = true
+	if session and session.Onboarding then
+		local indices = if session.Dock then dockStepIndex else stepIndex
+		if indices[step] then
+			session.Onboarding.Observed[step] = true
+		end
 	end
 end
 
@@ -231,7 +267,7 @@ function Service:_send(player, session, event)
 		end
 		table.insert(events, event)
 	elseif event.Step then
-		AnalyticsService:LogFunnelStepEvent(player, FUNNEL, "", event.Step, event.Name, event.Fields)
+		AnalyticsService:LogFunnelStepEvent(player, event.Funnel, "", event.Step, event.Name, event.Fields)
 	else
 		AnalyticsService:LogCustomEvent(player, event.Name, event.Value, event.Fields)
 	end
@@ -264,12 +300,15 @@ function Service:Pump()
 			local index = saved.Sent + 1
 			-- Send the cohort anchor before the first observed step at the saved checkpoint.
 			if index == 2 then
-				index = resumeSteps[saved.EntryStage] or index
+				local checkpoints = if session.Dock then dockResumeSteps else resumeSteps
+				index = checkpoints[saved.EntryStage] or index
 			end
-			local step = steps[index]
+			local funnelSteps = if session.Dock then dockSteps else steps
+			local step = funnelSteps[index]
 			if step and saved.Observed[step[1]] then
 				local entryFields = if index == 1 then fields(saved.Source, saved.EntryStage) else nil
-				if send(player, session, { Step = index, Name = step[2], Fields = entryFields }) then
+				local funnel = if session.Dock then DOCK_FUNNEL else FUNNEL
+				if send(player, session, { Funnel = funnel, Step = index, Name = step[2], Fields = entryFields }) then
 					saved.Sent = index
 					session.FunnelFailures, session.FunnelRetryAt = nil, nil
 				else
@@ -291,7 +330,8 @@ function Service:Pump()
 			for key, sent in pairs(saved.Details) do
 				if not sent then
 					local group, detail = string.match(key, "^([^/]+)/(.+)$")
-					if send(player, session, { Name = DETAIL_EVENT, Value = 1, Fields = fields(group, detail, saved.Source) }) then
+					local eventName = if session.Dock then DOCK_DETAIL_EVENT else DETAIL_EVENT
+					if send(player, session, { Name = eventName, Value = 1, Fields = fields(group, detail, saved.Source) }) then
 						saved.Details[key] = true
 					else
 						session.DetailRetryAt = now + 10
@@ -323,7 +363,7 @@ function Service:GetStudioSnapshot(player)
 	end
 	local saved = session.Onboarding
 	return {
-		Funnel = FUNNEL,
+		Funnel = if session.Dock then DOCK_FUNNEL else FUNNEL,
 		Sent = saved and saved.Sent,
 		Source = saved and saved.Source,
 		EntryStage = saved and saved.EntryStage,

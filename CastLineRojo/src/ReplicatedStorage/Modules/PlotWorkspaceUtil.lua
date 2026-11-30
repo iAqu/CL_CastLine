@@ -43,4 +43,34 @@ function PlotWorkspaceUtil.getPlotBySlot(slotId: number): Instance?
 	return nil
 end
 
+function PlotWorkspaceUtil.getHomes(): Instance?
+	local map = Workspace:FindFirstChild("RoundPondPrototype")
+	return map and map:FindFirstChild("Homes")
+end
+
+function PlotWorkspaceUtil.getHomeForPlot(plot: Instance, homes: Instance?): (Instance?, BasePart?)
+	local spawn = plot:FindFirstChild("AreaSpawnPoint")
+	if not spawn or not spawn:IsA("BasePart") or not homes then
+		return nil, nil
+	end
+
+	-- The scenery's Home numbers differ from the gameplay Plot slot numbers.
+	local matchingHome
+	local matchingLot
+	for _, home in homes:GetChildren() do
+		local lot = home:FindFirstChild("HomeLot")
+		if lot and lot:IsA("BasePart") then
+			local position = lot.CFrame:PointToObjectSpace(spawn.Position)
+			local half = lot.Size * 0.5
+			if math.abs(position.X) <= half.X and math.abs(position.Z) <= half.Z then
+				if matchingHome then
+					return nil, nil
+				end
+				matchingHome, matchingLot = home, lot
+			end
+		end
+	end
+	return matchingHome, matchingLot
+end
+
 return PlotWorkspaceUtil

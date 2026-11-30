@@ -14,31 +14,55 @@ function FishingRoll.GetLuck(rod, bait, distance: number, castLuckMultiplier: nu
 		* (castLuckMultiplier or 1)
 end
 
--- Compatibility helpers deliberately ignore display-only luck.
-function FishingRoll.GetLuckRollCount(_luck: number): number
-	return 1
+function FishingRoll.GetLuckRollCount(luck: number): number
+	if not (luck > 1 and luck < math.huge) then
+		return 1
+	end
+	return 1 + math.floor(math.log(luck, 2))
 end
 
 local function getMaxWeight(maxWeight: number): number
 	return if Config.RodWeightLimitEnabled then maxWeight else math.huge
 end
 
-function FishingRoll.RollWeight(defaultWeight: number, maxWeight: number, random: Random): number
+function FishingRoll.RollWeightLucky(defaultWeight: number, maxWeight: number, luck: number, random: Random): (number, number, number)
 	maxWeight = getMaxWeight(maxWeight)
+	local rollCount = FishingRoll.GetLuckRollCount(luck)
 	local size = 1
+	local steps = 0
+	local singleReach, reach = 1, 1
 	for step = 1, 40 do
 		local nextSize = size * 1.5
-		local chance = math.min(20 + (step - 1) * 5, 40) / 100
-		if defaultWeight * nextSize ^ 3 > maxWeight or random:NextNumber() >= chance then
+		if defaultWeight * nextSize ^ 3 > maxWeight then
 			break
 		end
+		local chance = math.min(20 + (step - 1) * 5, 40) / 100
+		singleReach *= chance
+		local nextReach = singleReach
+		if rollCount > 1 then
+			-- Reach this step in at least one base roll. Sum the geometric series
+			-- to keep very small tail probabilities representable.
+			local series = 1
+			for _ = 2, rollCount do
+				series = 1 + (1 - singleReach) * series
+			end
+			nextReach = singleReach * series
+			chance = nextReach / reach
+		end
+		if random:NextNumber() >= chance then
+			return defaultWeight * size ^ 3, steps, reach * (1 - chance)
+		end
 		size = nextSize
+		steps = step
+		reach = nextReach
 	end
-	return defaultWeight * size ^ 3
+	-- The terminal size also includes outcomes that would have grown further.
+	return defaultWeight * size ^ 3, steps, reach
 end
 
-function FishingRoll.RollWeightLucky(defaultWeight: number, maxWeight: number, _luck: number, random: Random): number
-	return FishingRoll.RollWeight(defaultWeight, maxWeight, random)
+function FishingRoll.RollWeight(defaultWeight: number, maxWeight: number, random: Random): number
+	local weight = FishingRoll.RollWeightLucky(defaultWeight, maxWeight, 1, random)
+	return weight
 end
 
 function FishingRoll.Choose(pool, _luck: number, random: Random)
@@ -116,18 +140,21 @@ function FishingRoll.BuildMutationRanges(mutations)
 	return ranges
 end
 
-function FishingRoll.RollMutation(ranges, random: Random): string?
+function FishingRoll.RollMutation(ranges, random: Random): (string?, number)
 	local sample = random:NextNumber()
+	local lowerBound = 0
 	for _, range in ipairs(ranges) do
 		if sample < range.upperBound then
-			return range.mutationId
+			return range.mutationId, range.upperBound - lowerBound
 		end
+		lowerBound = range.upperBound
 	end
-	return nil
+	return nil, 1 - lowerBound
 end
 
 function FishingRoll.RollMutationLucky(ranges, _luck: number, random: Random): string?
-	return FishingRoll.RollMutation(ranges, random)
+	local mutationId = FishingRoll.RollMutation(ranges, random)
+	return mutationId
 end
 
 return FishingRoll

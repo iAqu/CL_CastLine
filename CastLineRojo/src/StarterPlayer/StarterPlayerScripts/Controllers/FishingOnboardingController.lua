@@ -9,6 +9,7 @@ local Workspace = game:GetService("Workspace")
 
 local Modules = ReplicatedStorage.Modules
 local FishInventoryData = require(Modules.FishInventoryData)
+local FishingSpotUtil = require(Modules.FishingSpotUtil)
 local Gate = require(Modules.GameplayInputGate)
 local ItemToolUtil = require(Modules.ItemToolUtil)
 local Knit = require(ReplicatedStorage.Packages.Knit)
@@ -127,7 +128,6 @@ end
 function Controller:KnitStart()
 	local playerGui = player:WaitForChild("PlayerGui")
 	playerGui:WaitForChild("FishingSequenceGui")
-	local fishing = Knit.GetController("FishingController")
 	local shop = Knit.GetController("RodShopGuiController")
 	local analytics = Knit.GetService("OnboardingAnalyticsService").GuidePresentation
 	local observed = {}
@@ -137,7 +137,7 @@ function Controller:KnitStart()
 			analytics:Fire(detail)
 		end
 	end
-	local gui, label, finger, biteCue, mask
+	local gui, label, mask
 	local from, target, beam, marker, waterRaceRoute
 	local lastStage, trainAt
 	local slot, nextSlotCheck
@@ -152,7 +152,7 @@ function Controller:KnitStart()
 				from:Destroy()
 				target:Destroy()
 			end
-			gui = nil
+			gui, mask = nil, nil
 		end
 	end
 
@@ -165,13 +165,12 @@ function Controller:KnitStart()
 
 	RunService.RenderStepped:Connect(function()
 		local stage = player:GetAttribute(Onboarding.StageAttribute)
-		local inLesson, hint, baitTarget, baitMessage, cuePhase = fishing:GetOnboardingHint()
-		if not inLesson and (not stage or stage == "Complete") then
+		if not Onboarding.IsActiveStage(stage) then
 			clear()
 			return
 		end
 		if not gui then
-			gui, label, finger, biteCue = View.Create(playerGui, "FishingOnboardingGui")
+			gui, label = View.CreateLabel(playerGui, "FishingOnboardingGui")
 			gui.ScreenInsets, gui.ClipToDeviceSafeArea = Enum.ScreenInsets.None, false
 			label.ZIndex = 3
 			mask = TutorialClickMask.new(gui)
@@ -199,91 +198,91 @@ function Controller:KnitStart()
 		local root = character and character:FindFirstChild("HumanoidRootPart")
 		if not root or not humanoid or humanoid.Health <= 0 or GuiService.MenuIsOpen
 			or UserInputService:GetFocusedTextBox() or player:GetAttribute("FishingIntroActive")
-			or player:GetAttribute(Loading.LOADING_SCREEN_DONE) ~= true
+			or player:GetAttribute(Loading.LOADING_SCREEN_DONE) ~= true or Gate.IsActive("Fishing")
 		then
-			View.ShowBiteCue(biteCue, finger)
 			hideRoute()
 			mask:Clear()
 			return
 		end
 
-		local pointAt, destination, message, detail
-		View.ShowBiteCue(biteCue, finger, cuePhase, now)
-		if inLesson then
-			pointAt, message = baitTarget, baitMessage
-			if hint then
-				View.ShowFishing(label, hint)
+		local plot = PlotWorkspaceUtil.getPlotBySlot(player:GetAttribute("PlotSlotId"))
+		if not plot or plot:GetAttribute("OwnerUserId") ~= player.UserId then
+			hideRoute()
+			mask:Clear()
+			return
+		end
+
+		local destination, message, detail, pointAt
+		local labelY = 0.78
+		local shopTarget, shopDetail
+		if (stage == "RodReward" or stage == "FinalCatch") and shop.GetOnboardingTarget then
+			shopTarget, shopDetail = shop:GetOnboardingTarget()
+		end
+		if shopTarget then
+			detail = shopDetail
+			labelY = 0.92
+			if detail == "RodPurchasePrompt" then
+				message = "BUY PARK ROD"
+			elseif detail == "RodEquipPrompt" then
+				message = "EQUIP PARK ROD"
+			elseif detail == "RodShopClosePrompt" then
+				message = "CLOSE THE ROD SHOP"
 			end
-			fishing:ReportOnboardingPrompt(hint, baitTarget and visible(baitTarget))
-		elseif not Gate.IsActive("Fishing") then
-			local plot = PlotWorkspaceUtil.getPlotBySlot(player:GetAttribute("PlotSlotId"))
-			if not plot or plot:GetAttribute("OwnerUserId") ~= player.UserId then
-				hideRoute()
-				mask:Clear()
-				return
+			if message then
+				pointAt = shopTarget
 			end
-			if (stage == "RodReward" or stage == "FinalCatch") and shop.GetOnboardingTarget then
-				pointAt, detail = shop:GetOnboardingTarget()
+		elseif player:GetAttribute("IsTraining") then
+			if stage == "StopTraining" then
+				message, detail, labelY = "PRESS STOP", "StopTrainingPrompt", 0.70
+				local training = playerGui:FindFirstChild("TrainingGui")
+				pointAt = training and training:FindFirstChild("StopButton")
+			elseif stage == "Train" then
+				message, detail = TRAINING_PROMPT, "TrainingPrompt"
 			end
-			if player:GetAttribute("IsTraining") then
-				if stage == "StopTraining" then
-					local training = playerGui:FindFirstChild("TrainingGui")
-					message, pointAt = "TRAINING GOAL REACHED", training and training:FindFirstChild("StopButton")
-					detail = "StopTrainingPrompt"
-				elseif stage == "Train" then
-					message = TRAINING_PROMPT
-					detail = "TrainingPrompt"
-				end
-			elseif stage == "PlaceFish" and not Gate.IsActive("Popup") then
-				local held = character:FindFirstChildOfClass("Tool")
-				local boundary = PlotFishMotion.GetBoundary(plot)
-				local holdingFish = fishUid(held) ~= nil
-				if holdingFish then
-					report("FishHeld")
-				end
-				if holdingFish and boundary then
-					if not Gate.IsUiBlockingWorld() then
-						if PlotFishMotion.GetEntry(boundary, root, plot) then
-							message = if UserInputService.PreferredInput == Enum.PreferredInput.Gamepad
-								then "PRESS R2 TO PLACE"
-								else "TAP TO PLACE"
-							detail = "PlacementPrompt"
-						else
-							destination = boundary
-							message = "PLACE YOUR FISH AT HOME"
-							detail = "PlacementRoute"
-						end
+		elseif stage == "PlaceFish" and not Gate.IsActive("Popup") then
+			local held = character:FindFirstChildOfClass("Tool")
+			local boundary = PlotFishMotion.GetBoundary(plot)
+			local worldBlocked = Gate.IsUiBlockingWorld()
+			if fishUid(held) then
+				report("FishHeld")
+				if boundary and not worldBlocked then
+					if PlotFishMotion.GetEntry(boundary, root, plot) then
+						local input = UserInputService.PreferredInput
+						message = if input == Enum.PreferredInput.Gamepad then "PRESS R2 TO PLACE"
+							elseif input == Enum.PreferredInput.Touch then "TAP TO PLACE"
+							else "CLICK TO PLACE"
+						detail = "PlacementPrompt"
+					else
+						destination, message, detail = boundary, "PLACE YOUR FISH AT HOME", "PlacementRoute"
 					end
-				elseif now >= nextSlotCheck then
+				end
+			else
+				if now >= nextSlotCheck then
 					slot = findFishSlot(playerGui, player:GetAttribute(Onboarding.FishAttribute))
 					nextSlotCheck = now + 0.15
 				end
-				if not holdingFish then
-					if visible(slot) then
-						message, pointAt = "HOLD YOUR FISH", slot
-						detail = "HoldFishPrompt"
-					elseif hasFish(player:FindFirstChildOfClass("Backpack")) then
-						message = "OPEN YOUR BACKPACK"
-						detail = "BackpackPrompt"
-					elseif not Gate.IsUiBlockingWorld() then
-						message, destination = "CATCH A FISH TO PLACE", plot:FindFirstChild("FishingStartPart")
-						detail = "ReplacementFishRoute"
+				if visible(slot) then
+					message, detail, labelY = "HOLD YOUR FISH", "HoldFishPrompt", 0.70
+					pointAt = slot
+				elseif hasFish(player:FindFirstChildOfClass("Backpack")) then
+					if not worldBlocked then
+						message, detail = "OPEN YOUR BACKPACK", "BackpackPrompt"
 					end
+				elseif not worldBlocked then
+					message, detail = "CATCH A FISH TO PLACE", "ReplacementFishRoute"
+					destination = FishingSpotUtil.GetStartPart(plot)
 				end
-			elseif not pointAt and not Gate.IsUiBlockingWorld() then
-				if stage == "FinalCatch" then
-					message = "CAST WITH YOUR NEW ROD!"
-					destination = plot:FindFirstChild("FishingStartPart")
-					detail = "FinalLessonRoute"
-				elseif stage == "RodReward" then
-					message, destination = "GET YOUR NEW ROD", plot:FindFirstChild("RodShopAnchor")
-					detail = "RodShopRoute"
-				elseif (stage == "Train" or stage == "StopTraining")
-					and not player:GetAttribute("IsTraining") and now >= (trainAt or 0)
-				then
-					message, destination = "TRAIN TO CATCH BIGGER FISH", plot:FindFirstChild("TrainingAnchor")
-					detail = if stage == "Train" then "TrainingRoute" else "ResumeTrainingRoute"
-				end
+			end
+		elseif not Gate.IsUiBlockingWorld() then
+			if stage == "FirstCatch" or stage == "FinalCatch" then
+				message, detail = if stage == "FirstCatch" then "GO TO YOUR DOCK" else "CAST WITH YOUR NEW ROD",
+					if stage == "FirstCatch" then "FirstDockRoute" else "FinalLessonRoute"
+				destination = FishingSpotUtil.GetStartPart(plot)
+			elseif stage == "RodReward" then
+				message, destination, detail = "GET YOUR NEW ROD", plot:FindFirstChild("RodShopAnchor"), "RodShopRoute"
+			elseif (stage == "Train" or stage == "StopTraining") and now >= (trainAt or 0) then
+				message, destination = "TRAIN TO CATCH BIGGER FISH", plot:FindFirstChild("TrainingAnchor")
+				detail = if stage == "Train" then "TrainingRoute" else "ResumeTrainingRoute"
 			end
 		end
 
@@ -305,27 +304,12 @@ function Controller:KnitStart()
 		else
 			hideRoute()
 		end
+		mask:Update(if pointAt and pointAt:IsA("GuiObject") and pointAt.Interactable then pointAt else nil)
 		if message then
+			View.SetResponsiveTextLimit(label, 72)
 			label.Text, label.TextColor3, label.Visible = message, yellow, true
-			label.Position = UDim2.fromScale(0.5, if pointAt then 0.70 else 0.78)
-			label:FindFirstChildOfClass("UITextSizeConstraint").MaxTextSize = 48
-		end
-		if message then
+			label.Position = UDim2.fromScale(0.5, labelY)
 			report(detail)
-		end
-		if pointAt then
-			local low, high = mask:Update(pointAt)
-			if low and high then
-				report(detail)
-				local center = (low + high) * 0.5
-				local x = if high.X + 34 <= gui.AbsoluteSize.X then high.X + 6 else low.X - 6
-				x = math.clamp(x, 28, math.max(28, gui.AbsoluteSize.X - 28))
-				local y = math.clamp(center.Y - math.sin(now * 8) * 6, 28, math.max(28, gui.AbsoluteSize.Y - 28))
-				finger.Position, finger.Size = UDim2.fromOffset(x, y), UDim2.fromOffset(56, 56)
-				finger.Visible = true
-			end
-		else
-			mask:Clear()
 		end
 	end)
 end

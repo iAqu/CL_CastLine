@@ -30,11 +30,12 @@ local enabled, warnings = true, 0
 local soundService = {}
 local templates, clones, folders, timers = {}, {}, {}, {}
 local preloadTasks, preloadObjects = {}, {}
-local preloadCalls, failPreload, failMeterLoad = 0, false, false
+local fallbackId = "Gui_Button_Click-asset"
+local preloadCalls, failPreload, failMeterLoad, failClickLoad = 0, false, false, false
 local contentProvider = {
 	PreloadAsync = function(_, sounds)
 		preloadCalls += 1
-		assert(#sounds == 5, "Preload each unique fishing UI cue once")
+		assert(#sounds == 6, "Preload each unique fishing UI cue and the fallback once")
 		local ids = {}
 		for _, source in sounds do
 			assert(not ids[source.SoundId] and not source.plays, "Preloading must deduplicate assets and never play them")
@@ -42,11 +43,12 @@ local contentProvider = {
 		end
 		assert(ids[config.Sounds.MeterTick.Id] and ids[config.Sounds.LuckTick.Id]
 			and ids[config.Sounds.ButtonClick.Id] and ids[config.Sounds.Perfect.Id]
-			and ids[config.Sounds.CatchRevealImpact.Id] and ids[config.Sounds.CatchRevealBurst.Id],
+			and ids[config.Sounds.CatchRevealImpact.Id] and ids[config.Sounds.CatchRevealBurst.Id] and ids[fallbackId],
 			"Warm the roll and reveal cues before the fishing animation")
 		if failPreload then error("Simulated loading failure") end
 		for _, source in sounds do
 			source.IsLoaded = not (failMeterLoad and source.SoundId == config.Sounds.MeterTick.Id)
+				and not (failClickLoad and source.SoundId == config.Sounds.ButtonClick.Id)
 		end
 	end,
 }
@@ -104,9 +106,10 @@ local fish = {
 	end,
 }
 templates.Gui_Fuse_Success = sound("Gui_Fuse_Success")
+templates.Gui_Button_Click = sound("Gui_Button_Click")
 local gui = {
 	FindFirstChild = function(_, name)
-		return if name == "Gui_Fuse_Success" then templates[name] else nil
+		return templates[name]
 	end,
 }
 local storage = {
@@ -361,6 +364,7 @@ assert(stuck.destroyed, "A sound which never emits Ended must still be released"
 audio:Destroy()
 assert(not next(timers), "Sound cleanup must not leave deferred callbacks")
 
+
 local warningsBeforePreload = warnings
 Audio.PreloadLuckSounds()
 Audio.PreloadLuckSounds()
@@ -369,7 +373,7 @@ preloadTasks[1]()
 Audio.PreloadLuckSounds()
 assert(preloadCalls == 1 and #preloadTasks == 1 and warnings == warningsBeforePreload,
 	"Preload must succeed without new warnings and must not restart each fishing session")
-local meterCache
+local meterCache, clickCache
 for _, source in preloadObjects do
 	if source.SoundId == config.Sounds.MeterTick.Id then
 		meterCache = source
@@ -377,15 +381,19 @@ for _, source in preloadObjects do
 			"Keep the loaded meter resource resident after preloading, so new ticks do not load again")
 		assert(source.Name == "FishingMeterTickCache" and source.Volume == 0 and not source.plays,
 			"The resident meter cache must never play or emit sound")
+	elseif source.SoundId == config.Sounds.ButtonClick.Id then
+		clickCache = source
+		assert(source.Name == "FishingButtonClickCache" and source.Parent == soundService and source.IsLoaded
+			and source.Volume == 0 and not source.plays, "Keep click ready and silent between fishing sessions")
 	else
 		assert(source.destroyed and source.Parent == nil, "Other cue preloads must retain their existing cleanup")
 	end
 end
-assert(meterCache, "Preload must retain exactly the meter resource")
+assert(meterCache and clickCache and Audio.GetButtonClickId() == clickCache.SoundId)
 create():Destroy()
 Audio.ClearTails()
 Audio.PreloadLuckSounds()
-assert(not meterCache.destroyed and meterCache.Parent == soundService and #preloadObjects == 5,
+assert(not meterCache.destroyed and meterCache.Parent == soundService and not clickCache.destroyed and #preloadObjects == 6,
 	"Returning from fishing and fishing again must reuse the same resident meter resource")
 local failureAudio = assert(load(read("src/ReplicatedStorage/Modules/FishingAudio.lua"), "FishingAudio", "t", environment))()
 local beforeWarnings = warnings
@@ -405,15 +413,18 @@ assert(not meterCache.destroyed, "A separate failed preload must not release the
 -- PreloadAsync 可能正常返回，但某个资源仍未加载；不能将它当成已就绪的缓存。
 local unloadedAudio = assert(load(read("src/ReplicatedStorage/Modules/FishingAudio.lua"), "FishingAudio", "t", environment))()
 beforeObjects, beforeWarnings = #preloadObjects, warnings
-failPreload, failMeterLoad = false, true
+failPreload, failMeterLoad, failClickLoad = false, true, true
 unloadedAudio.PreloadLuckSounds()
 preloadTasks[3]()
 unloadedAudio.PreloadLuckSounds()
 assert(preloadCalls == 3 and #preloadTasks == 3 and warnings == beforeWarnings + 1,
 	"An unloaded meter resource must warn once without starting repeated preload tasks")
 for index = beforeObjects + 1, #preloadObjects do
-	assert(preloadObjects[index].destroyed, "Release resources if the meter failed to load")
+	local source = preloadObjects[index]
+	assert((not source.destroyed) == (source.SoundId == fallbackId),
+		"Only the loaded fallback should remain when both primary cues fail")
 end
+assert(unloadedAudio.GetButtonClickId() == fallbackId, "Unavailable primary click must use the warm GUI fallback")
 
 do
 	enabled = true
@@ -425,3 +436,60 @@ do
 		"Timed fish feedback must not also play legacy phase cues")
 	timed:Destroy(false)
 end
+
+audio = create()
+local firstCue = #preloadObjects + 1
+audio:UpdateFishView(false, true, 0)
+assert(#preloadObjects < firstCue, "A skipped fish view must stay silent")
+audio:UpdateFishView(true, false, 1)
+local splash, bubbles, water = preloadObjects[firstCue], preloadObjects[firstCue + 1], preloadObjects[firstCue + 2]
+assert(splash.SoundId == "rbxassetid://9125703162" and splash.Volume == 0.50 and splash.PlaybackSpeed == 0.60
+	and splash.plays == 1 and not splash.Looped, "Fish view must start with a single low splash")
+assert(bubbles.SoundId == "rbxassetid://9125409816" and bubbles.Volume == 0.60 and bubbles.PlaybackSpeed == 1
+	and bubbles.plays == 1 and not bubbles.Looped, "Fish view must start with a single bubble cue")
+assert(water.SoundId == "rbxassetid://9113604980" and water.Volume == 0 and water.PlaybackSpeed == 1
+	and water.plays == 1 and water.Looped, "Fish view water must start as a silent loop")
+audio:UpdateFishView(true, false, 1.3)
+assert(water.Volume > 0 and water.Volume < 0.75 and #preloadObjects == firstCue + 2,
+	"The same view must fade in without restarting any cue")
+audio:UpdateFishView(true, false, 1.6)
+assert(math.abs(water.Volume - 0.75) < 1e-8, "Water must reach full volume after 0.6 seconds")
+audio:UpdateFishView(false, true, 6)
+assert(splash.destroyed and bubbles.destroyed and water.IsPlaying, "Biting must stop the entry cues and fade the loop")
+audio:UpdateFishView(false, true, 6.25)
+assert(water.Volume > 0 and water.Volume < 0.75, "The bite must fade from the current volume")
+audio:UpdateFishView(false, true, 6.5)
+assert(water.destroyed and not next(timers), "The water loop must be released after the 0.5 second fade")
+audio:Destroy()
+
+audio = create()
+firstCue = #preloadObjects + 1
+enabled = false
+audio:UpdateFishView(true, false, 10)
+assert(#preloadObjects < firstCue, "Entering a fish view while muted must stay silent")
+enabled = true
+audio:RefreshSoundSetting()
+audio:UpdateFishView(true, false, 11)
+water = preloadObjects[firstCue]
+assert(#preloadObjects == firstCue and water.Looped and water.Volume == 0, "Unmuting must resume only the water loop")
+enabled = false
+audio:RefreshSoundSetting()
+assert(water.destroyed, "Muting must immediately remove the fish view loop")
+audio:UpdateFishView(true, false, 11.1)
+enabled = true
+audio:RefreshSoundSetting()
+audio:UpdateFishView(true, false, 11.2)
+water = preloadObjects[firstCue + 1]
+assert(#preloadObjects == firstCue + 1 and water.Looped, "Re-enabling mid-view must not replay its entry cues")
+audio:UpdateFishView(false, false, 11.3)
+assert(water.destroyed, "Leaving the view before the bite must stop it immediately")
+audio:Destroy()
+
+audio = create()
+firstCue = #preloadObjects + 1
+audio:UpdateFishView(true, false, 12)
+splash, bubbles, water = preloadObjects[firstCue], preloadObjects[firstCue + 1], preloadObjects[firstCue + 2]
+assert(splash.plays == 1 and bubbles.plays == 1 and water.plays == 1, "A new cast must play all three cues again")
+audio:Destroy(true)
+assert(splash.destroyed and bubbles.destroyed and water.destroyed and not next(timers),
+	"Destroying the cast mid-view must immediately release all three sounds")

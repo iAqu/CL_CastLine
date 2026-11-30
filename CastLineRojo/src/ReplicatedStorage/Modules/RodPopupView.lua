@@ -1,14 +1,37 @@
 local GuiService = game:GetService("GuiService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local StarterGui = game:GetService("StarterGui")
 local TweenService = game:GetService("TweenService")
 local NumberUtil = require(ReplicatedStorage.Modules.NumberUtil)
 local RarityPresentation = require(ReplicatedStorage.Modules.RarityPresentation)
+local UIAdaptiveLayout = require(ReplicatedStorage.Modules.UIAdaptiveLayout)
 
 local View = {}
 View.__index = View
 
-function View.new(gui: ScreenGui, popup: Frame, kind: "Rod" | "Barbell" | "Event")
+local function applyBarbellLayout(popup: Frame)
+	local templateGui = StarterGui:FindFirstChild("UpgradePopupGui")
+	if not templateGui or not templateGui:IsA("ScreenGui") then
+		return
+	end
+	local template = templateGui:FindFirstChild("BarbellPopup")
+	if not template or not template:IsA("Frame") then
+		return
+	end
+
+	popup.AnchorPoint = template.AnchorPoint
+	popup.Position = template.Position
+	popup.Size = template.Size
+	popup.SizeConstraint = template.SizeConstraint
+	popup.AutomaticSize = template.AutomaticSize
+end
+
+function View.new(gui: ScreenGui, popup: Frame, kind: "Rod" | "Barbell" | "Event" | "Bait")
+	gui.IgnoreGuiInset = false
+	gui.ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets
+	applyBarbellLayout(popup)
 	local main = popup.MainFrame
+	local scale = popup:FindFirstChildOfClass("UIScale")
 	return setmetatable({
 		gui = gui,
 		popup = popup,
@@ -17,8 +40,7 @@ function View.new(gui: ScreenGui, popup: Frame, kind: "Rod" | "Barbell" | "Event
 		preview = if kind == "Event" then nil else main.PreviewFrame,
 		button = if kind == "Event" then main.JoinButton else main.ShopButton,
 		restingPosition = popup.Position,
-		baseSize = popup.Size,
-		scale = popup:FindFirstChildOfClass("UIScale"),
+		refreshLayout = if scale then UIAdaptiveLayout.BindFrame(gui, popup, scale) else nil,
 		generation = 0,
 		closing = false,
 		hovered = false,
@@ -30,16 +52,6 @@ function View:Paused(): boolean
 	return self.hovered or (selected ~= nil and selected:IsDescendantOf(self.popup))
 end
 
-function View:Fit()
-	local size = self.gui.AbsoluteSize
-	local baseWidth = (if self.popup.SizeConstraint == Enum.SizeConstraint.RelativeYY then size.Y else size.X)
-			* self.baseSize.X.Scale
-		+ self.baseSize.X.Offset
-	if self.scale and baseWidth > 0 and size.X > 0 then
-		self.scale.Scale = math.min(1, size.X * 0.95 / baseWidth)
-	end
-end
-
 function View:SetItem(item)
 	local isBarbell = self.kind == "Barbell"
 	local icon = item.Icon
@@ -49,11 +61,15 @@ function View:SetItem(item)
 	if isBarbell then
 		self.preview.Visible = hasIcon
 	end
-	self.main.Top.Title.Text = if isBarbell then "NEW BARBELL UNLOCKED!" else "NEW ROD UNLOCKED!"
+	self.main.Top.Title.Text = if self.kind == "Bait" then "NEW BAIT UNLOCKED!" elseif isBarbell then "NEW BARBELL UNLOCKED!" else "NEW ROD UNLOCKED!"
 	self.main.NameLabel.Text = item.DisplayName
 	self.main.NameLabel.TextColor3 = RarityPresentation.GetColor(item.Rarity)
 	self.main.PriceLabel.Text = '<font color="#00F900">$' .. NumberUtil.FormatItemPriceCompact(item.Price) .. "</font>"
-	self.popup:SetAttribute(if isBarbell then "TrainingID" else "RodID", if isBarbell then item.TrainingID else item.RodID)
+	if self.kind == "Bait" then
+		self.popup:SetAttribute("BaitID", item.BaitID)
+	else
+		self.popup:SetAttribute(if isBarbell then "TrainingID" else "RodID", if isBarbell then item.TrainingID else item.RodID)
+	end
 end
 
 function View:Show(item)
@@ -69,7 +85,9 @@ function View:Show(item)
 	self.popup.Position = UDim2.new(self.restingPosition.X.Scale, self.restingPosition.X.Offset, -0.4, -64)
 	-- Let players enter Roblox GUI navigation explicitly before a banner takes focus.
 	self.gui.Enabled, self.popup.Visible = true, true
-	self:Fit()
+	if self.refreshLayout then
+		self.refreshLayout()
+	end
 	self.tween = TweenService:Create(
 		self.popup,
 		TweenInfo.new(0.5, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
@@ -108,7 +126,6 @@ end
 
 function View:Step(remaining: number, duration: number?)
 	self.main.ProgressFrame.ProgressBar.Size = UDim2.fromScale(math.clamp(remaining / (duration or 7), 0, 1), 1)
-	self:Fit()
 end
 
 return View

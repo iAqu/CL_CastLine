@@ -504,6 +504,7 @@ local incoming = hold("full-plot-incoming", nil, "Large", "Golden")
 local beforeSwap = client:GetEquippedFish(player)
 local beforeSwapRate = income.GetRate(data)
 local quoted = plotService:RequestPlace(player, "full-plot-incoming")
+assert(#beforeSwap.fish == 20 and quoted.full and quoted.full.capacity == 20, "Twenty valid fish still fill the plot")
 assert(not quoted.ok and quoted.full.capacity == beforeSwap.capacity and quoted.full.level == data.PlotUpgradeLevel)
 local offer = quoted.full.swap
 local swapFolder = plot:FindFirstChild("PlacedFish")
@@ -540,4 +541,29 @@ for _, fish in {
 	assert(held.Parent == player.Character, "The held fish stays equipped when no swap is offered")
 	held:Destroy()
 end
+
+-- A saved full plot can contain only one fish in the current catalog.
+swapFolder:Destroy()
+data.Items, data.PlotPlacements = {}, {}
+local retired = { ItemId = "Fish_109", Weight = 50 }
+for slot = 1, 20 do
+	local uid = "saved-" .. slot
+	data.PlotPlacements[tostring(slot)] = uid
+	if slot == 4 then
+		data.Items[uid] = { ItemId = "Fish_101", Weight = 50 }
+	else
+		data.Items[uid] = table.clone(retired)
+	end
+end
+data.PlotPlacements = placements.Reconcile(data.PlotPlacements, data.Items, 20, inventory)
+plotService:_restore(player)
+local restoredFolder = plot:FindFirstChild("PlacedFish")
+assert(#restoredFolder:GetChildren() == 1 and restoredFolder:FindFirstChild("saved-4"):GetAttribute("Slot") == 4,
+	"The one current fish restores in its saved slot")
+local fresh = hold("fresh-fish")
+local placed = plotService:RequestPlace(player, "fresh-fish")
+assert(placed.ok and not placed.full and not fresh.Parent, "A retired fish's slot must accept a new fish")
+assert(placements.GetItemUid(data.PlotPlacements, 1) == "fresh-fish" and #client:GetEquippedFish(player).fish == 2,
+	"The new fish takes the first free slot and joins the roster")
+assert(data.Items["saved-1"].ItemId == retired.ItemId, "Freeing the slot preserves the saved inventory record")
 print("PlotFishService.test.lua passed")

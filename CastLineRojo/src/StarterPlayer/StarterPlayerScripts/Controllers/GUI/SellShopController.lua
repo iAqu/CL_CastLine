@@ -201,12 +201,7 @@ function SellShopController:KnitStart()
 					NotificationClient.RedNotify((result and result.errorMessage) or "Could not complete the sale.")
 					return
 				end
-				local sounds = ReplicatedStorage:FindFirstChild("Sound")
-				local cashSounds = sounds and sounds:FindFirstChild("CollectCash")
-				local sound = cashSounds and cashSounds:FindFirstChild("CashRegister")
-				if sound and sound:IsA("Sound") then
-					SoundHelper.PlaySound(sound)
-				end
+				SoundHelper.PlayCashRegister()
 				NotificationClient.GreenNotify(
 					string.format(
 						"Sold %d fish for $%s!",

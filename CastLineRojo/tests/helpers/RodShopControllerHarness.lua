@@ -87,7 +87,10 @@ local function loadSource(path, environment)
 end
 
 return function(initialCash)
-	local h = { inside = false, teleports = 0, requests = {}, purchases = {}, delayed = {}, modal = false }
+	local h = {
+		inside = false, teleports = 0, requests = {}, purchases = {}, equips = {}, purchaseSounds = 0,
+		delayed = {}, modal = false,
+	}
 	local cf = setmetatable({}, { __mul = function(a) return a end })
 	function cf:ToObjectSpace() return self end
 	local function character()
@@ -119,7 +122,7 @@ return function(initialCash)
 		local card = node("Frame", "RodTemplate")
 		card.NameLabel, card.RarityLabel = {}, {}
 		local weight = { Name = "Weight", Visible = true, Counter = {} }
-		card.Information = { GetChildren = function() return { weight } end, Luck = { Counter = {} }, Weight = weight }
+		card.Information = { GetChildren = function() return { weight } end, Luck = { Counter = {}, Label = {} }, Weight = weight }
 		for _, name in ipairs({ "BuyButton", "EquipButton", "EquipedButton" }) do
 			local button = node("TextButton", name, card)
 			button.TextLabel = {}
@@ -171,6 +174,11 @@ return function(initialCash)
 		table.insert(h.purchases, { id = id, resolve = resolve })
 		return promise
 	end
+	function service:EquipRod(id)
+		local promise, resolve = deferred()
+		table.insert(h.equips, { id = id, resolve = resolve })
+		return promise
+	end
 	local modules = {
 		FishingConfig = { RodWeightLimitEnabled = true },
 		FishingOnboarding = onboarding,
@@ -194,6 +202,7 @@ return function(initialCash)
 		GuiUtil = { SetRarityGradient = function() end },
 		IndexItemViewport = {},
 		NotificationClient = { RedNotify = function(message) h.error = message end, GreenNotify = function() end },
+		SoundHelper = { PlayCashRegister = function() h.purchaseSounds += 1 end },
 		NumberUtil = { FormatNumberStartKWithDecimal = tostring },
 		WeightFormat = require("../src/ReplicatedStorage/Modules/WeightFormat"),
 		PlotWorkspaceUtil = { getPlotBySlot = function() return plot end },
@@ -218,7 +227,7 @@ return function(initialCash)
 		a = { RodID = "a", DisplayName = "Rod", LayoutOrder = 1, Price = 0, Rarity = "Common", LuckBoost = 1, Icon = "a" },
 		b = {
 			RodID = "b", DisplayName = "Park Rod", LayoutOrder = 2, Price = 100,
-			Rarity = "Uncommon", LuckBoost = 2, Icon = "b", MaxWeight = 1234567.125,
+			Rarity = "Uncommon", LuckBoost = 2, StrengthBoost = 0.2, Icon = "b", MaxWeight = 1234567.125,
 		},
 		[onboarding.RewardRodId] = require("../src/ReplicatedFirst/Data/RodsData")[onboarding.RewardRodId],
 	}

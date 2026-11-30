@@ -2,12 +2,9 @@ local new = require("./helpers/FishingHarness")
 
 local success = new()
 success.begin()
-local selecting = success.presentation()
-assert(selecting.phase == "Selecting" and selecting.rodId == "Rod_101" and selecting.plot == "Plot_1")
-assert(selecting.token == nil and selecting.catchId == nil)
-assert(success.client:SelectBait(success.player, success.token, "NONE").ok)
 local preparing = success.presentation()
-assert(preparing.phase == "Preparing" and preparing.id == selecting.id and preparing.baitId == "NONE")
+assert(preparing.phase == "Preparing" and preparing.rodId == "Rod_101" and preparing.plot == "Plot_1")
+assert(preparing.token == nil and preparing.catchId == nil and preparing.baitId == "Bait_101")
 success.cast()
 local cast = success.presentation()
 assert(cast.phase == "Cast" and cast.distance > 0 and cast.castRating and cast.startedAt < success.now)
@@ -95,10 +92,10 @@ tutorial.infiniteBite = true
 tutorial.profile.Data.FishingOnboarding = { Stage = "FinalCatch" }
 tutorial.profile.Data.EquippedRodId = "Rod_102"
 local tutorialEntry = tutorial.begin()
-assert(tutorial.client:SelectBait(tutorial.player, tutorial.token, tutorialEntry.guideBaitId).ok)
+assert(tutorialEntry.lesson == "FinalCatch" and tutorialEntry.baitId == "Bait_101")
 tutorial.cast()
 local tutorialBite = tutorial.presentation().bite
-assert(tutorialBite.tutorial and tutorialBite.biteAt == tutorial.round.biteAt)
+assert(not tutorialBite.tutorial and tutorialBite.biteAt == tutorial.round.biteAt, "Observers see a normal cast during the dock guide")
 assert(tutorialBite.biteEndsAt == nil and tutorialBite.retryAt == nil, "An open bite window needs no infinite JSON number")
 tutorial.cancel()
 

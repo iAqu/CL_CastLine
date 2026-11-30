@@ -1,4 +1,4 @@
--- Shared AF-style visual timing; upgrade balance remains in ZonesData.
+-- Shared AF-style visual timing; upgrade balance remains in PlotsData.
 return table.freeze({
 	FadeIn = 0.25,
 	CoverDelay = 0.35,

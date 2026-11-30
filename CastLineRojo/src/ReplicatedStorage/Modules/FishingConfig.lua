@@ -11,7 +11,7 @@ local Config = {
 	BaitFlightScale = 1.5, -- 飞行中逐渐放大，落水后作为新的基础尺寸。
 	BaseFlightTime = 1.6,
 	FlightTimeExponent = 0.585,
-	MaxFlightTime = 6,
+	MaxFlightTime = 3.6,
 	ApexHeightFactor = 0.25,
 	ApexHeightMin = 12,
 	ApexHeightMax = 60,
@@ -26,6 +26,7 @@ local Config = {
 	Transition = {
 		Entering = { Cover = 0.12, Reveal = 0.10 },
 		Returning = { Cover = 0.30, Reveal = 0.35 },
+		DeepCatch = { Cover = 0.30, Hold = 0.06, Reveal = 0.45 },
 	},
 	Vignette = {
 		FadeIn = 0.3,
@@ -81,7 +82,30 @@ local Config = {
 		FollowFishMaxDistance = 24,
 		WaterViewSmoothSpeed = 5, -- 约 0.6 秒完成 95% 的水面镜头过渡。
 		BaitView = { Distance = 12, Height = 8, Fov = 60 },
-		Dive = { EntryPitch = 70, FlightPitchEnd = 0.9, SettleBlendTime = 0.3 },
+		FlightFov = { Base = 66, MaxSpeedOffset = 14, SpeedScale = 0.12 },
+		Dive = {
+			EntryPitch = 70,
+			FlightPitchEnd = 0.9,
+			EntryBlendTime = 0.12,
+			SettleBlendTime = 0.3,
+			SpeedFov = 10,
+			FullFovSpeedMin = 52,
+			FullFovSpeedMax = 245,
+			FullFovSpeedScale = 1.25,
+			EntryFov = 4,
+			EntryImpactPitch = 1.25,
+			EntryImpactAttack = 0.04,
+			EntryImpactRecovery = 0.18,
+			EntryTint = { 217, 238, 255 },
+			EntryTintAttack = 0.08,
+			EntryTintRecovery = 0.24,
+			BrakeFov = 2,
+			BrakeTime = 0.10,
+			StopHold = 0.075,
+			StopRecovery = 0.15,
+			EntranceFovHold = 0.04,
+			EntranceFovBlend = 0.16,
+		},
 		WaterFraming = {
 			MaxTurn = 8,
 			BaitCenterFraction = 0.3,
@@ -110,7 +134,8 @@ local Config = {
 		Struggle = {
 			Shake = 0.7,
 			Frequency = 24,
-			BaseDistance = 20,
+			MinDistance = 10,
+			SurfaceMaxDistance = 20,
 			DeepPullback = 3,
 			MaxDistance = 24,
 			EntryBlendTime = 0.2,
@@ -119,19 +144,44 @@ local Config = {
 			MaxShakeOffset = 0.25,
 			MaxShakeDegrees = 1.5,
 			WallClearance = 0.75,
+			FramingScreenFraction = 0.88,
+			FramingMaxFov = 105,
+			FramingAimHalfLife = 0.055,
+			FramingReleaseHalfLife = 0.35,
 		},
 		FishExit = { Fov = 7, Recovery = 0.5, Shake = 3.6, Duration = 0.65, Frequency = 22 },
 		ShowcaseSwayFade = 0.4,
 	},
 	Landing = {
 		FishingDepth = 300, -- 临时试玩深度（studs）；设为 0 恢复水面钓鱼。
-		DiveTime = 1.2,
+		DiveTime = 1.5, -- 300 studs
+		DiveEntrySpeedFactor = 0.6,
+		DiveOvershootTime = 0.16,
+		DiveReboundTime = 0.22,
 		SinkTime = 0.12,
 		ReboundTime = 0.18,
 		SettleTime = 0.2,
+		HoldTime = 0.35,
 		SinkDepth = 0.65,
 		ReboundHeight = 0.65,
 		SplashLifetime = 2,
+	},
+	DiveVFX = {
+		BubbleTexture = "rbxassetid://1266170131",
+		BubbleDepth = 0.5,
+		BubbleRate = 26, -- 每侧在峰值速度时的发射量
+		FadeTime = 0.18,
+	},
+	WaitingLight = {
+		FadeIn = 0.25,
+		FadeOut = 0.20,
+		ShallowDepth = 60,
+		DeepDepth = 6800,
+		SoftMask = "rbxasset://textures/particles/explosion01_implosion_main.dds",
+		SoftOpacityScale = 0.85,
+		CoreWidthScale = 0.55,
+		Shallow = { Color = { 172, 249, 238 }, Length = 50, Width = 6.8, Opacity = 0.49, CoreOpacity = 0.19 },
+		Deep = { Color = { 150, 185, 255 }, Length = 42, Width = 10.8, Opacity = 0.38, CoreOpacity = 0.17 },
 	},
 	WaterRipple = {
 		Enabled = false, -- 临时关闭程序化水波纹；设为 true 恢复。
@@ -242,17 +292,34 @@ local Config = {
 		HoldTime = 0.5,
 	},
 	DeepCatch = {
-		EntranceTime = 2.4,
-		ApproachDistance = 12,
+		EntranceTime = 5,
+		BiteMotionTime = 0.28,
+		BiteDropTime = 0.09,
+		BiteRecoilFraction = 0.24,
+		ApproachDistance = 24,
 		SwayDistance = 0.75,
 		SwayCycles = 4,
 		RollDegrees = 5,
-		InitialProgress = 0.5,
-		TapGain = 0.125,
+		InitialProgress = 0.35,
+		PerfectProgress = 0.47,
+		PerfectHookTime = 0.55,
+		AutoHookTime = 1.6,
+		TapGain = 0.075,
 		MinTapInterval = 0.075,
-		InitialDecayDelay = 1,
-		DecayDelay = 0.45,
-		DecayPerSecond = 0.5,
+		DecayDelay = 0.1,
+		DecayPerSecond = 0.125,
+		DecaySlowdownTime = 8,
+		MinimumDecayMultiplier = 0.35,
+		FirstSurgeMin = 0.9,
+		FirstSurgeMax = 1.4,
+		SurgeIntervalMin = 1.35,
+		SurgeIntervalMax = 1.95,
+		SurgeDuration = 0.25,
+		SurgeLoss = 0.13,
+		SurgeWarningTime = 0.4,
+		ProtectionTime = 1.5,
+		ProtectedProgress = 0.1,
+		FightTime = 18,
 	},
 	Bite = {
 		MutationTrail = {
@@ -417,6 +484,10 @@ local Config = {
 			CameraPullbackStartSize = 6,
 			CameraPullbackPerStud = 0.3,
 			CameraMaxPullback = 8,
+			RiseFov = 7,
+			RiseFovAttack = 0.055,
+			ExitFovBlend = 0.05,
+			RiseFovRecoveryMin = 0.06,
 			Exit = { Fov = 10, Recovery = 0.25, Shake = 3.6, Duration = 0.22, Frequency = 22 },
 			Land = { Shake = 0.6, Duration = 0.12, Frequency = 22 },
 		},
@@ -440,7 +511,8 @@ local Config = {
 		LiftBounceHeight = 1.8,
 		LiftBounceScale = 0.1,
 		ShowcaseHeight = 5,
-		ShowcaseHold = 0.5,
+		ShowcaseHold = 2,
+		EggShowcaseHold = 0.5,
 		ShowcaseLineHeight = 30,
 		-- 展示连接点在嘴部世界坐标竖直下方的固定距离，不随鱼身缩放。
 		ShowcaseLineMouthDrop = 1,
@@ -474,6 +546,9 @@ local Config = {
 		SpinWhoosh = { Id = "rbxassetid://134012322", Volume = 0.5 },
 		WindLoop = { Id = "rbxassetid://3308152153", Volume = 0, Looped = true },
 		Splash = { Id = "rbxasset://sounds/impact_water.mp3", Volume = 0.8 },
+		FishViewSplash = { Id = "rbxassetid://9125703162", Volume = 0.50, Pitch = 0.60 },
+		FishViewBubbles = { Id = "rbxassetid://9125409816", Volume = 0.60 },
+		FishViewWater = { Id = "rbxassetid://9113604980", Volume = 0.75, FadeIn = 0.60, FadeOut = 0.50 },
 		FovImpact = { Id = "rbxassetid://9120705982", Volume = 0.5 },
 	},
 }
@@ -546,10 +621,71 @@ Config.CastRainbow = {
 	{ 195, 80, 255 },
 }
 
-function Config.GetLandingSettleTime(): number
+function Config.GetDiveTime(depth: number): number
+	if depth <= 0 then
+		return 0
+	end
 	local landing = Config.Landing
-	local diveTime = if landing.FishingDepth > 0 then landing.DiveTime else 0
+	return math.clamp(landing.DiveTime * (depth / 300) ^ 0.35, 0.6, 4.5)
+		+ landing.DiveOvershootTime + landing.DiveReboundTime
+end
+
+function Config.GetDiveOvershoot(depth: number): number
+	return math.clamp(depth * 0.01, 1.2, 3)
+end
+
+function Config.SampleDive(
+	depth: number,
+	duration: number,
+	elapsed: number,
+	entrySpeed: number,
+	startDepth: number?
+): (number, number)
+	if depth <= 0 or elapsed >= duration then
+		return depth, 0
+	end
+	local overshoot = Config.GetDiveOvershoot(depth)
+	local peak = depth + overshoot
+	local rebound = Config.Landing.DiveReboundTime
+	local descent = duration - rebound
+	if elapsed >= descent then
+		local t = 1 - (duration - elapsed) / rebound
+		return peak - overshoot * t * t * (3 - 2 * t), -overshoot * 6 * t * (1 - t) / rebound
+	end
+	local origin = startDepth or 0
+	local distance = peak - origin
+	local t = math.max(0, elapsed / descent)
+	local remaining = 1 - t
+	-- Keep the descent monotonic until the planned deepest point.
+	local tangent = math.clamp(entrySpeed * descent, 0, 3 * distance)
+	local offset = distance * t * t * (3 - 2 * t) + tangent * t * remaining * remaining
+	local speed = remaining * (6 * distance * t + tangent * (1 - 3 * t)) / descent
+	return origin + offset, speed
+end
+
+function Config.GetDeepCatchContactTime(): number
+	local settings = Config.DeepCatch
+	return settings.EntranceTime - settings.BiteMotionTime
+end
+
+function Config.GetDeepCatchTravelProgress(elapsed: number): number
+	return math.clamp(elapsed / Config.GetDeepCatchContactTime(), 0, 1)
+end
+
+function Config.GetDeepCatchCoverOpacity(now: number, approachAt: number): number
+	local timing = Config.Transition.DeepCatch
+	if now >= approachAt then
+		return 1 - math.clamp((now - approachAt) / timing.Reveal, 0, 1)
+	end
+	local startAt = approachAt - timing.Hold - timing.Cover
+	return math.clamp((now - startAt) / timing.Cover, 0, 1)
+end
+
+function Config.GetLandingSettleTime(diveDuration: number?): number
+	local landing = Config.Landing
+	local diveTime = diveDuration or (if landing.FishingDepth > 0 then landing.DiveTime else 0)
 	return math.max(Config.ReturnInputDelay, landing.SinkTime + landing.ReboundTime + landing.SettleTime, diveTime)
+		+ landing.HoldTime
 end
 
 function Config.GetCastProfile(castRating: string?)
@@ -570,21 +706,87 @@ function Config.GetFishingInputDelay(player: Player): number
 	return math.clamp(player:GetNetworkPing() / 2, 0, 0.2)
 end
 
-function Config.GetDeepCatchEntrance(catchKind: string, tutorial: boolean): string?
-	if Config.Landing.FishingDepth <= 0 or catchKind ~= "Fish" or tutorial then
+function Config.GetDeepCatchEntrance(catchKind: string, tutorial: boolean, depth: number?): string?
+	if (depth or Config.Landing.FishingDepth) <= 0 or catchKind ~= "Fish" or tutorial then
 		return nil
 	end
 	return "Rise"
 end
 
-function Config.GetCatchDecayStart(progressAt: number, hasAcceptedTap: boolean): number
-	local settings = Config.DeepCatch
-	return progressAt + (if hasAcceptedTap then settings.DecayDelay else settings.InitialDecayDelay)
+local deepCatch = Config.DeepCatch
+
+function Config.GetCatchSurges(random: Random): { number }
+	local surges = {}
+	local elapsed = random:NextNumber(deepCatch.FirstSurgeMin, deepCatch.FirstSurgeMax)
+	while elapsed < deepCatch.FightTime do
+		table.insert(surges, elapsed)
+		elapsed += random:NextNumber(deepCatch.SurgeIntervalMin, deepCatch.SurgeIntervalMax)
+	end
+	return surges
 end
 
-function Config.GetCatchProgress(value: number, progressAt: number, now: number, hasAcceptedTap: boolean): number
-	local decayAt = Config.GetCatchDecayStart(progressAt, hasAcceptedTap)
-	return math.max(0, value - math.max(0, now - decayAt) * Config.DeepCatch.DecayPerSecond)
+function Config.IsCatchSurgeWarning(elapsed: number, surges: { number }): boolean
+	for _, start in surges do
+		if elapsed < start - deepCatch.SurgeWarningTime then
+			return false
+		end
+		if elapsed < start + deepCatch.SurgeDuration then
+			return true
+		end
+	end
+	return false
+end
+
+local function decayIntegral(elapsed: number): number
+	local ramp = math.min(elapsed, deepCatch.DecaySlowdownTime)
+	local minimum = deepCatch.MinimumDecayMultiplier
+	return ramp * (1 - (1 - minimum) * ramp / (2 * deepCatch.DecaySlowdownTime))
+		+ (elapsed - ramp) * minimum
+end
+
+local function catchLoss(elapsed: number, surges: { number }): number
+	local integral = decayIntegral(math.max(elapsed, deepCatch.DecayDelay))
+	local loss = deepCatch.DecayPerSecond * (integral - decayIntegral(deepCatch.DecayDelay))
+	for _, start in surges do
+		if start >= elapsed then
+			break
+		end
+		local finish = math.min(elapsed, start + deepCatch.SurgeDuration)
+		loss += deepCatch.SurgeLoss / deepCatch.SurgeDuration * (decayIntegral(finish) - decayIntegral(start))
+	end
+	return loss
+end
+
+-- All times are seconds since the same hook. Integrate the loss between accepted taps.
+function Config.GetCatchProgress(value: number, progressAt: number, elapsed: number, surges: { number }): number
+	if elapsed <= progressAt then
+		return value
+	end
+	local lossAtProgress = catchLoss(progressAt, surges)
+	local protectedUntil = math.min(elapsed, deepCatch.ProtectionTime)
+	if progressAt < protectedUntil then
+		local lossAtProtection = catchLoss(protectedUntil, surges)
+		value = math.max(deepCatch.ProtectedProgress, value - (lossAtProtection - lossAtProgress))
+		lossAtProgress = lossAtProtection
+	end
+	return math.max(0, value - (catchLoss(elapsed, surges) - lossAtProgress))
+end
+
+function Config.GetCatchDeadline(value: number, progressAt: number, surges: { number }): number
+	local earlier, later = progressAt, deepCatch.FightTime
+	if Config.GetCatchProgress(value, progressAt, later, surges) > 0 then
+		return later
+	end
+	-- With no further taps, progress only falls, so find the first zero inside the fight window.
+	for _ = 1, 22 do
+		local midpoint = (earlier + later) / 2
+		if Config.GetCatchProgress(value, progressAt, midpoint, surges) > 0 then
+			earlier = midpoint
+		else
+			later = midpoint
+		end
+	end
+	return later
 end
 
 function Config.GetHookTime(receivedAt: number, pressedAt: unknown, biteAt: number, biteEndsAt: number, rtt: number): number?

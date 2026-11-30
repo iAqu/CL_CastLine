@@ -2049,7 +2049,7 @@ titleStroke.Thickness = 2
 titleStroke.Parent = title
 
 local function createCloseButton()
-	local indexGui = StarterGui:FindFirstChild("IndexGui_New")
+	local indexGui = StarterGui:FindFirstChild("IndexGui")
 	local frame = indexGui and indexGui:FindFirstChild("Frame")
 	local template = frame and frame:FindFirstChild("CloseButton")
 	local button
@@ -2065,7 +2065,7 @@ local function createCloseButton()
 			end
 		end
 	else
-		warn("Purse: IndexGui_New close-button template missing; using generated close button")
+		warn("Purse: IndexGui close-button template missing, using generated close button")
 		button = NewGui("TextButton", "CloseButton")
 		button.Text = "X"
 		button.TextSize = 24

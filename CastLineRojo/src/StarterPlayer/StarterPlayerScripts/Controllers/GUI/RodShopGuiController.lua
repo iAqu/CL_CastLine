@@ -22,6 +22,7 @@ local PlotWorkspaceUtil = require(Modules.PlotWorkspaceUtil)
 local RodShopZone = require(Modules.RodShopZone)
 local RodShopClientState = require(Modules.RodShopClientState)
 local RodShopFocus = require(Modules.RodShopFocus)
+local SoundHelper = require(Modules.SoundHelper)
 local Onboarding = require(Modules.FishingOnboarding)
 local Promise = require(Knit.Util.Promise)
 local LoadingAttributes = require(ReplicatedFirst.LoadingAttributes)
@@ -198,6 +199,9 @@ function RodShopGuiController:KnitStart()
 				if result and result.ok then
 					snapshots:ApplyResponse(snapshotToken, result)
 					inventory = snapshots.data
+					if buy then
+						SoundHelper.PlayCashRegister()
+					end
 					NotificationClient.GreenNotify(result.message)
 				else
 					NotificationClient.RedNotify((result and result.message) or "Rod shop request failed")
@@ -232,8 +236,7 @@ function RodShopGuiController:KnitStart()
 				end
 			end
 			card.NameLabel.Text = rod.DisplayName
-			card.RarityLabel.Text = rod.Rarity
-			GuiUtil.SetRarityGradient(card.RarityLabel, rod.Rarity)
+			card.RarityLabel.Visible = false
 			local information = card.Information
 			-- The template has a hidden Weight row as well as the displayed one.
 			for _, row in information:GetChildren() do
@@ -246,7 +249,8 @@ function RodShopGuiController:KnitStart()
 					row.Visible = false
 				end
 			end
-			information.Luck.Counter.Text = tostring(rod.LuckBoost)
+			information.Luck.Label.Text = "Power"
+			information.Luck.Counter.Text = string.format("+%g%%", (rod.StrengthBoost or 0) * 100)
 			card.BuyButton.TextLabel.Text = "$" .. NumberUtil.FormatNumberStartKWithDecimal(rod.Price, 1)
 			card.EquipedButton.Interactable = false
 			card.EquipedButton.Selectable = false

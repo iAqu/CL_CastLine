@@ -85,7 +85,8 @@ function FishingChanceReveal:_setNumber(value, rarity, now)
 			self.pulseAt, self.pulseStrength = now, if strong then 0.24 else 0.09
 		end
 		self.number, self.digits = value, digits
-		self.value.Text = "1 in " .. NumberUtil.FormatNumberWithComma(value)
+		local denominator = if value >= 1e9 then string.format("%.2e", value) else NumberUtil.FormatNumberWithComma(value)
+		self.value.Text = "1 in " .. denominator
 	end
 end
 
@@ -246,7 +247,7 @@ end
 function FishingChanceReveal.GetTarget(bite, revealed)
 	local phase = bite and bite.timeline.phase
 	if bite and not bite.isEgg and (phase == "Struggling" or phase == "Lifting" or revealed) then
-		return validDenominator(bite.catchChanceDenominator)
+		return validDenominator(bite.revealChanceDenominator) or validDenominator(bite.catchChanceDenominator)
 	end
 	return nil
 end
@@ -288,6 +289,7 @@ function FishingChanceReveal:Update(now, bite, target, revealed, revealAt)
 			self.effects = nil
 		end
 		self.bite, self.number, self.digits, self.pulseAt, self.lockedAt = bite, nil, nil, nil, nil
+		self.revealViewport = nil
 		self.nextTickAt = now
 	end
 

@@ -8,6 +8,17 @@ FishingAudio.__index = FishingAudio
 local tails = {}
 local warned = {}
 local preloadStarted = false
+local buttonClickCache, fallbackClickCache
+
+local function cacheSound(id, name)
+	local sound = Instance.new("Sound")
+	sound.SoundId = id
+	if name then
+		sound.Name, sound.Volume = name, 0
+		sound.Parent = SoundService
+	end
+	return sound
+end
 
 function FishingAudio.PreloadLuckSounds()
 	if preloadStarted then
@@ -17,26 +28,40 @@ function FishingAudio.PreloadLuckSounds()
 	task.spawn(function()
 		local sounds, seen = {}, {}
 		local meterTickCache
-		for _, name in { "MeterTick", "LuckTick", "LuckWhole", "ButtonClick", "Perfect", "CatchRevealImpact", "CatchRevealBurst" } do
+		for _, name in { "MeterTick", "ButtonClick", "LuckTick", "LuckWhole", "Perfect", "CatchRevealImpact", "CatchRevealBurst" } do
 			local id = Config.Sounds[name].Id
 			if not seen[id] then
 				seen[id] = true
-				local sound = Instance.new("Sound")
-				sound.SoundId = id
+				local resident = name == "MeterTick" or name == "ButtonClick"
+				local sound = cacheSound(id, if resident then "Fishing" .. name .. "Cache" else nil)
 				if name == "MeterTick" then
-					sound.Name, sound.Volume = "FishingMeterTickCache", 0
-					sound.Parent = SoundService
 					meterTickCache = sound
+				elseif name == "ButtonClick" then
+					buttonClickCache = sound
 				end
 				table.insert(sounds, sound)
 			end
 		end
+		local soundFolder = ReplicatedStorage:FindFirstChild("Sound")
+		local guiFolder = soundFolder and soundFolder:FindFirstChild("Gui")
+		local fallback = guiFolder and guiFolder:FindFirstChild("Gui_Button_Click")
+		if fallback and fallback:IsA("Sound") and fallback.SoundId ~= "" and not seen[fallback.SoundId] then
+			fallbackClickCache = cacheSound(fallback.SoundId, "FishingFallbackClickCache")
+			table.insert(sounds, fallbackClickCache)
+		end
 		local ok, err = pcall(ContentProvider.PreloadAsync, ContentProvider, sounds)
-		local meterTickReady = ok and meterTickCache and meterTickCache.IsLoaded
+		local meterTickReady = meterTickCache and meterTickCache.IsLoaded
+		local primaryReady = buttonClickCache and buttonClickCache.IsLoaded
 		for _, sound in sounds do
-			-- 仅 MeterTick 保留一份不播放的客户端缓存，跨次钓鱼维持资源就绪。
-			-- 每次实际提示仍独立创建声音并正常清理，不重启或截断上一声。
-			if sound ~= meterTickCache or not meterTickReady then
+			local ready = (sound == meterTickCache and meterTickReady)
+				or (sound == buttonClickCache and primaryReady)
+				or (sound == fallbackClickCache and not primaryReady and sound.IsLoaded)
+			if not ready then
+				if sound == buttonClickCache then
+					buttonClickCache = nil
+				elseif sound == fallbackClickCache then
+					fallbackClickCache = nil
+				end
 				sound:Destroy()
 			end
 		end
@@ -46,6 +71,16 @@ function FishingAudio.PreloadLuckSounds()
 			warn("FishingAudio: MeterTick did not load; resident cache was released")
 		end
 	end)
+end
+
+function FishingAudio.GetButtonClickId()
+	if buttonClickCache and buttonClickCache.IsLoaded then
+		return buttonClickCache.SoundId
+	end
+	if fallbackClickCache then
+		return fallbackClickCache.SoundId
+	end
+	return Config.Sounds.ButtonClick.Id
 end
 
 local function template(name)
@@ -111,16 +146,23 @@ function FishingAudio:_remove(sound)
 	end
 end
 
-function FishingAudio:Play(name, looped)
+function FishingAudio:Play(name, looped, initialVolume)
 	if self.destroyed or not self:_enabled() then
 		return nil
 	end
-	local source = template(name)
-	if not source then
-		return nil
+	local settings = Config.Sounds[name]
+	local sound
+	if settings then
+		sound = cacheSound(settings.Id)
+		sound.Name, sound.Volume, sound.PlaybackSpeed = name, settings.Volume, settings.Pitch or 1
+	else
+		local source = template(name)
+		if not source then
+			return nil
+		end
+		sound = source:Clone()
 	end
-	local sound = source:Clone()
-	-- 使用 Studio 模板的音量、音高和效果器，只修改播放副本的循环状态。
+	sound.Volume = initialVolume or sound.Volume
 	sound.Looped, sound.PlayOnRemove, sound.TimePosition = looped == true, false, 0
 	sound.Parent = self.folder
 	local record = {}
@@ -141,18 +183,61 @@ function FishingAudio:Play(name, looped)
 	return sound
 end
 
-function FishingAudio:StartLoop(name)
+function FishingAudio:StartLoop(name, initialVolume)
 	local sound = self.loops[name]
 	if sound then
 		return sound
 	end
-	return self:Play(name, true)
+	return self:Play(name, true, initialVolume)
 end
 
 function FishingAudio:StopLoop(name)
 	local sound = self.loops[name]
 	if sound then
 		self:_remove(sound)
+	end
+end
+
+function FishingAudio:UpdateFishView(active, canFade, now)
+	if self.destroyed then
+		return
+	end
+	local view = self.fishView
+	local settings = Config.Sounds.FishViewWater
+	if active then
+		if not view or view.fadeOutAt then
+			self:StopLoop("FishViewWater")
+			view = {
+				splash = self:Play("FishViewSplash"),
+				bubbles = self:Play("FishViewBubbles"),
+			}
+			self.fishView = view
+		end
+		local loop = self.loops.FishViewWater
+		if not loop then
+			loop = self:StartLoop("FishViewWater", 0)
+			view.fadeInAt = now
+		end
+		if loop then
+			local remaining = 1 - math.clamp((now - view.fadeInAt) / settings.FadeIn, 0, 1)
+			loop.Volume = settings.Volume * (1 - remaining ^ 2)
+		end
+	elseif view then
+		self:_remove(view.splash)
+		self:_remove(view.bubbles)
+		view.splash, view.bubbles = nil, nil
+		local loop = self.loops.FishViewWater
+		if canFade and loop then
+			view.fadeOutAt = view.fadeOutAt or now
+			view.fadeOutVolume = view.fadeOutVolume or loop.Volume
+			local remaining = 1 - math.clamp((now - view.fadeOutAt) / settings.FadeOut, 0, 1)
+			if remaining > 0 then
+				loop.Volume = view.fadeOutVolume * remaining ^ 2
+				return
+			end
+		end
+		self:StopLoop("FishViewWater")
+		self.fishView = nil
 	end
 end
 
@@ -208,6 +293,7 @@ end
 
 function FishingAudio:Destroy(keepFail)
 	self.destroyed = true
+	self.fishView = nil
 	for sound in pairs(self.sounds) do
 		if not keepFail or sound.Name ~= "FishFail" or not sound.IsPlaying then
 			self:_remove(sound)

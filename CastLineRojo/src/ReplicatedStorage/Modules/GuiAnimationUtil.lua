@@ -167,20 +167,25 @@ function GuiAnimationUtil.PlaySuccessCelebration(parentGui: GuiObject?, preset: 
 end
 
 function GuiAnimationUtil.RibbonParticle(parentGui: GuiObject?)
-    parentGui = parentGui or HomeGui
+    local canvas = UiConfettiUtil.getCanvas(parentGui or HomeGui)
+    if not canvas then
+        return
+    end
 
     local CustomColor = {Color3.fromRGB(255, 0, 0), Color3.fromRGB(255, 255, 0), Color3.fromRGB(0, 255, 0), Color3.fromRGB(0, 0, 255)}
     task.spawn(function()
-        for i = 1, 60, 1 do
+        for _ = 1, 60 do
+            if not canvas.Parent then
+                return
+            end
             local particle = Instance.new("Frame")
-            particle.Size = UDim2.fromOffset(20,20)
+            UiConfettiUtil.setPieceSize(particle, Vector2.new(20, 20))
             local XPos = math.random(0,100)/100
             particle.Position = UDim2.fromScale(XPos, -.2)
             particle.BorderSizePixel = 0
-            -- particle.BackgroundColor = CustomColor[math.random(1, #CustomColor)]
             particle.BackgroundColor3 = CustomColor[math.random(1, #CustomColor)]
             particle.Rotation = math.random(0,90)
-            particle.Parent = parentGui
+            particle.Parent = canvas
             particle.ZIndex = 1000
     
             local tweenInfo = TweenInfo.new(
@@ -194,7 +199,7 @@ function GuiAnimationUtil.RibbonParticle(parentGui: GuiObject?)
     
             local tween = TweenService:Create(particle, tweenInfo, {Position = UDim2.fromScale(XPos - math.random(-10,10)/100, 1), Rotation = math.random(-600,600)})
             tween:Play()
-            tween.Completed:Connect(function(PlaybackState)
+            tween.Completed:Once(function()
                 particle:Destroy()
             end)
             task.wait(.01)

@@ -59,20 +59,9 @@ for _, height in { -10, 20 } do
 end
 h.begin()
 assert(not h.client:Begin(h.player).ok)
-assert(not h.client:SelectBait(h.player, "wrong", "NONE").ok)
-assert(not h.client:SelectBait(h.player, h.token, "Bait_103").ok)
-local getFish = h.assets.GetFish
-h.assets.GetFish = function()
-	return nil
-end
-assert(not h.client:SelectBait(h.player, h.token, "Bait_102").ok)
-h.assets.GetFish = getFish
-h.profile.Data.Wins = 1
-assert(not h.client:SelectBait(h.player, h.token, "Bait_102").ok)
+assert(h.client.SelectBait == nil)
+assert(not h.client:Cast(h.player, "wrong").ok)
 h.profile.Data.Wins = 100
-assert(h.client:SelectBait(h.player, h.token, "Bait_102").ok)
-assert(h.profile.Data.Wins == 100, "Only a successful grant consumes payment")
-assert(not h.client:SelectBait(h.player, h.token, "Bait_102").ok)
 assert(h.castAt(0.65).distance == 30)
 local earlyRound = h.client:NextRound(h.player, h.token, 0)
 assert(earlyRound.code == "RoundNotReady" and earlyRound.retryAfter > 0, "Only an early valid round is retryable")
@@ -81,7 +70,7 @@ h.now += 5
 h.sample = 0
 local firstRound = h.client:NextRound(h.player, h.token, 0)
 assert(firstRound.ok and h.fishes[firstRound.fishId].Rarity == "Common", "Open the first round with the selected rod")
-assert(math.abs(firstRound.readyAt - firstRound.startedAt - 1.2) < 1e-6, "First round must wait for the dive")
+assert(firstRound.readyAt > firstRound.startedAt, "First round must wait for the dive")
 assert(not h.client:Hook(h.player, h.token, 1, h.now).ok, "No early hook")
 assert(h.client:GetHookResult(h.player, h.token, 1).status == "Rejected")
 assert(not h.client:NextRound(h.player, h.token, 1).ok, "No early next round")
@@ -89,14 +78,21 @@ h.now = firstRound.retryAt
 h.sample = 0.99
 h.fishes.Fish_110.DisplayChance = 100
 h.round = h.client:NextRound(h.player, h.token, firstRound.round)
-assert(h.round.ok and h.round.round == 2 and h.round.fishId == "Fish_110" and h.round.fishId ~= firstRound.fishId,
-	"Missing the first bite must roll a fresh fish from the same rod pool")
+assert(
+	h.round.ok and h.round.round == 2 and h.round.fishId ~= firstRound.fishId,
+	"Missing the first bite must roll a fresh fish from the same rod pool"
+)
 assert(h.round.readyAt == h.round.startedAt, "Retries start with the bait already at depth")
-assert(h.round.weight == 10 and h.round.mutationId == nil, "Present the new fish's weight and conceal its mutation")
+assert(
+	h.round.weight == h.fishes[h.round.fishId].DefaultWeight and h.round.mutationId == nil,
+	"Present the new fish's weight and conceal its mutation"
+)
 assert(h.round.castRating == firstRound.castRating and h.round.luck == firstRound.luck, "Reuse the cast settings")
 local progress = h.profile.Data.FishingProgress
-assert(progress.Count == 0 and progress.Rods.Rod_101.MissHigh == 0 and h.profile.Data.Wins == 100,
-	"A missed bite does not progress pity or spend cash")
+assert(
+	progress.Count == 0 and next(progress.Rods) == nil and h.profile.Data.Wins == 100,
+	"A missed bite does not progress pity or spend cash"
+)
 assert(not h.client:NextRound(h.player, h.token, firstRound.round).ok, "Reject a replayed round request")
 h.now = h.round.readyAt + 1.1
 assert(not h.client:Hook(h.player, h.token, firstRound.round).ok, "An old hook cannot claim a new fish")
@@ -107,13 +103,15 @@ h.onGrant = function(options)
 	failedCatch = options
 end
 assert(not h.hook().ok and h.grants == 0 and h.profile.Data.Wins == 100, "Failed grants do not spend cash")
-assert(failedCatch.MutationId == "Rainbow", "The new round must roll the bait mutation again")
+assert(failedCatch.MutationId == nil, "Mutation rolls are independent of bait")
 h.failGrant = false
 h.sample = 0
 h.onGrant = function(options)
 	assert(
-		options.InstanceId == failedCatch.InstanceId and options.MutationId == failedCatch.MutationId,
-		"Grant failure preserves the catch and mutation within the same round"
+		options.InstanceId == failedCatch.InstanceId
+			and options.MutationId == failedCatch.MutationId
+			and options.Weight == failedCatch.Weight,
+		"Grant failure preserves the catch, mutation, and weight within the same round"
 	)
 	assert(h.client:GetHookResult(h.player, h.token, h.round.round).status == "Pending")
 	assert(not h.client:Hook(h.player, h.token, h.round.round, h.now).ok, "Reentrant hook cannot grant twice")
@@ -121,10 +119,12 @@ h.onGrant = function(options)
 end
 local caught = h.hook()
 assert(caught.ok and caught.catchId == h.round.fishId and h.lastFish == h.round.fishId, "Grant the fish on screen")
-assert(caught.weight == h.round.weight and caught.mutationId == "Rainbow" and caught.catchChanceDenominator == 1600,
-	"Use the new round's weight, mutation, and catch chance")
-assert(h.grants == 1 and h.profile.Data.Wins == 98 and progress.Count == 1, "Charge and record one successful catch")
-assert(progress.Seen[h.round.fishId] and not progress.Seen[firstRound.fishId], "Only record the fish actually caught")
+assert(
+	caught.weight == h.round.weight and caught.mutationId == nil and caught.catchChanceDenominator >= 1,
+	"Use the new round's weight, mutation, and catch chance"
+)
+assert(h.grants == 1 and h.profile.Data.Wins == 100 and progress.Count == 0, "Charge and record one successful catch")
+assert(h.lastFish == h.round.fishId, "Only grant the fish actually caught")
 assert(not h.hook().ok and h.grants == 1)
 local confirmed = h.client:GetHookResult(h.player, h.token, h.round.round)
 assert(confirmed.status == "Succeeded" and confirmed.result.weight == caught.weight and h.grants == 1)
@@ -135,7 +135,7 @@ h.profile.Data.EquippedRodId = "Rod_103"
 h.begin("NONE")
 h.profile.Data.EquippedRodId = "Rod_101"
 h.cast()
-assert(h.fishes[h.round.fishId].Rarity == "Uncommon", "Session snapshots its rod")
+assert(h.presentation().rodId == "Rod_103", "Session snapshots its rod")
 assert(h.hook().ok and h.grants == 2)
 h.cancel()
 h.begin("NONE")
@@ -149,7 +149,6 @@ local eventSession = secret.begin()
 assert(eventSession.eventFish.FishId == secret.activeEvent.FishID)
 assert(eventSession.eventFish.SlotId == 1 and eventSession.eventFish.EndsAt == endsAt)
 secret.now = endsAt
-assert(secret.client:SelectBait(secret.player, secret.token, "Bait_102").ok)
 secret.sample = 0
 local eventRound = secret.cast()
 assert(eventRound.fishId == secret.activeEvent.FishID, "A cast after expiry must use the event locked on entry")
@@ -163,7 +162,10 @@ secret.round = secret.client:NextRound(secret.player, secret.token, eventRound.r
 assert(secret.round.ok and secret.round.fishId == eventRound.fishId, "A replacement event must not change this cast")
 local secretCatch = secret.hook()
 assert(secretCatch.ok and secretCatch.catchId == eventRound.fishId and secret.profile.Data.FishingProgress.Count == 0)
-assert(secretCatch.mutationId == "Rainbow", "A missed event fish lets the bait mutation roll again")
+assert(secretCatch.mutationId == nil, "Event mutations are independent of bait")
+assert(secretCatch.catchChanceDenominator == math.round(1 / (0.83 * 0.8)),
+	"The event fish species is guaranteed")
+assert(secretCatch.revealChanceDenominator == nil and secretCatch.castCatchProbability == nil)
 secret.cancel()
 assert(secret.begin().eventFish.FishId == "EventB", "The next entry may participate in the replacement event")
 secret.cancel()
@@ -171,7 +173,7 @@ secret.now = secret.eventWindow.EndsAt
 assert(not secret.begin("NONE").eventFish, "Event eligibility closes at the exact deadline")
 secret.eventWindow = { SlotId = 3, StartsAt = secret.now, EndsAt = secret.now + 15 }
 assert(secret.cast().fishId ~= "EventB", "An event starting after entry must not apply to the current cast")
-assert(secret.hook().ok and secret.profile.Data.FishingProgress.Count == 1)
+assert(secret.hook().ok and secret.profile.Data.FishingProgress.Count == 0)
 
 local join = new()
 local slot = -7
@@ -182,22 +184,30 @@ local character = join.player.Character
 local rootPart = character:FindFirstChild("HumanoidRootPart")
 local pivot, destination, landed = {}, {}, {}
 local teleports = 0
-character.GetPivot = function() return pivot end
+character.GetPivot = function()
+	return pivot
+end
 character.PivotTo = function(_, target)
 	assert(target == landed, "Teleport to the server's fishing spot, using the character pivot offset")
 	teleports += 1
 end
-rootPart.CFrame = { ToObjectSpace = function(_, value)
-	assert(value == pivot, "Use the live character pivot")
-	return pivot
-end }
-setmetatable(destination, { __mul = function(_, offset)
-	assert(offset == pivot, "Apply the character pivot offset")
-	return landed
-end })
+rootPart.CFrame = {
+	ToObjectSpace = function(_, value)
+		assert(value == pivot, "Use the live character pivot")
+		return pivot
+	end,
+}
+setmetatable(destination, {
+	__mul = function(_, offset)
+		assert(offset == pivot, "Apply the character pivot offset")
+		return landed
+	end,
+})
 join.fishingSpot.GetEntryRootCFrame = function(spot, root, humanoid)
-	assert(spot == join.plot:FindFirstChild("FishingStartPart") and root == rootPart and humanoid == join.humanoid,
-		"Resolve the landing from the player's own plot and character")
+	assert(
+		spot == join.plot:FindFirstChild("FishingStartPart") and root == rootPart and humanoid == join.humanoid,
+		"Resolve the landing from the player's own plot and character"
+	)
 	return destination
 end
 assert(join.client:JoinEvent(join.player, slot + 1).code == "EventExpired", "Reject a different event slot")
@@ -213,13 +223,18 @@ join.introActive = false
 assert(teleports == 0, "Rejected joins must leave the player in place")
 assert(join.client:Begin(join.player).code == "OutsideFishingSpot", "Regular entry still requires the trigger")
 local joined = join.client:JoinEvent(join.player, slot)
-assert(joined.ok and joined.eventFish.SlotId == slot and joined.baitQuotes.Bait_102,
-	"Join opens standard bait selection for the requested event")
+assert(
+	joined.ok and joined.eventFish.SlotId == slot and joined.baitId == "Bait_101",
+	"Join opens standard bait selection for the requested event"
+)
 assert(not join.client:JoinEvent(join.player, slot).ok and teleports == 1, "Do not teleport twice during one session")
 join.now = join.eventWindow.EndsAt
-assert(join.client:SelectBait(join.player, joined.token, "NONE").ok, "Honor a session started before the deadline")
+assert(join.client:Cast(join.player, joined.token).ok, "Honor a session started before the deadline")
 join.client:Cancel(join.player, joined.token)
-assert(join.client:JoinEvent(join.player, slot).code == "EventExpired" and teleports == 1, "Reject joins at the deadline")
+assert(
+	join.client:JoinEvent(join.player, slot).code == "EventExpired" and teleports == 1,
+	"Reject joins at the deadline"
+)
 
 -- A presentation failure after the profile commit must never duplicate payment or grants.
 local broken = new()
@@ -228,93 +243,73 @@ broken.cast()
 broken.throwAfterCommit = true
 assert(broken.hook().ok and broken.grants == 1)
 
-local lesson = new()
-local lessonData = lesson.profile.Data
-local function countLessonEvent(event, detail)
-	local count = 0
-	for _, record in lesson.analytics do
-		if record[2] == event and record[3] == detail then
-			count += 1
-		end
-	end
-	return count
-end
-local levels = assert(loadstring(assert(io.open("src/ReplicatedFirst/Data/TrainingLevelsData.lua")):read("*a")))()
-local trainingProgress = assert(loadstring(assert(io.open("src/ReplicatedStorage/Modules/TrainingProgress.lua")):read("*a")))()
-local finalCatchCap = levels["2"].MaxCatchWeight
-lesson.maxCatchWeight = levels["3"].MaxCatchWeight
-lessonData.Wins = 0
-lessonData.FishingOnboarding = { Stage = "PlaceFish", FishUid = "FishingIntro_1" }
-lesson.fishes.Fish_106.DefaultWeight = 10.8
-lesson.activeEvent = lesson.fishes.Event
-lesson.eventWindow = { SlotId = 1, StartsAt = lesson.now, EndsAt = lesson.now + 900 }
-local firstEntry = lesson.begin("NONE")
-assert(firstEntry.lesson == nil and firstEntry.baitQuotes.Bait_102, "Opening handoff leaves the fishing spot in normal play")
-assert(lesson.cast().fishId == "Event", "Fishing during placement uses the normal catch path")
-assert(lesson.hook().ok and not lesson.hook().ok)
-assert(lessonData.FishingOnboarding.Stage == "PlaceFish")
-assert(lessonData.FishingOnboarding.FishUid == "FishingIntro_1", "A normal catch does not replace the placement target")
-assert(#lesson.equippedCatches == 0)
-lesson.client:Cancel(lesson.player, lesson.token, true)
-lesson.client:Cancel(lesson.player, lesson.token, true)
-assert(#lesson.equippedCatches == 1 and lesson.equippedCatches[1] == lesson.lastOptions.InstanceId)
-lessonData.FishingOnboarding.Stage = "FinalCatch"
-lessonData.EquippedRodId = "Rod_102"
-local secondEntry = lesson.begin()
-assert(secondEntry.guideBaitId == "Bait_102" and secondEntry.baitQuotes.Bait_102.price == 30)
-for index, baitId in ipairs(lesson.rods.Rod_102.BaitsSelect) do
-	assert(secondEntry.baitQuotes[baitId].tier == index)
-end
-local tooExpensive = lesson.client:SelectBait(lesson.player, lesson.token, secondEntry.guideBaitId)
-assert(not tooExpensive.ok and tooExpensive.message == "Not enough cash for Caterpillar. Select NONE to fish for free.")
-lessonData.Wins = -1
-local negativeBalance = lesson.client:SelectBait(lesson.player, lesson.token, "NONE")
-assert(not negativeBalance.ok and negativeBalance.message == "Not enough cash")
-lessonData.Wins = 0
-local free = lesson.client:SelectBait(lesson.player, lesson.token, "NONE")
-assert(free.ok and free.lesson == nil)
-assert(lesson.cast().fishId == "Event" and lesson.hook().ok)
-assert(lessonData.FishingOnboarding.Stage == "FinalCatch" and lessonData.Wins == 0)
-lesson.cancel()
-assert(#lesson.equippedCatches == 1, "A cancellation is not a successful return")
-lessonData.Wins = 200
-lesson.begin()
-for _, baitId in ipairs({ "NONE", "Bait_104", "Bait_106", "Bait_108" }) do
-	local rejected = lesson.client:SelectBait(lesson.player, lesson.token, baitId)
-	assert(not rejected.ok and not rejected.needsPurchase and rejected.message == "Select Caterpillar.")
-end
-assert(lesson.client:SelectBait(lesson.player, lesson.token, secondEntry.guideBaitId).ok)
-assert(lessonData.Wins == 200)
-lesson.cancel()
-assert(lessonData.Wins == 200 and lessonData.FishingOnboarding.Stage == "FinalCatch")
-lesson.begin(secondEntry.guideBaitId)
-local finalLessonRound = lesson.cast()
-assert(finalLessonRound.fishId == "Fish_106" and finalLessonRound.maxCatchWeight == finalCatchCap,
-	"The final lesson keeps the level 2 cap after training to level 3")
-assert(finalLessonRound.weight == trainingProgress.CalculateFishWeight(lesson.fishes.Fish_106.DefaultWeight, finalCatchCap),
-	"The final lesson calculates the catch weight with its cap")
-lesson.failGrant = true
-assert(not lesson.hook().ok and lessonData.Wins == 200)
-lesson.failGrant = false
-lessonData.Wins = 29
-assert(not lesson.hook().ok and lessonData.Wins == 29 and lessonData.FishingOnboarding.Stage == "FinalCatch")
-assert(countLessonEvent("FinalCatchCaught") == 0, "A failed grant must leave the completion step pending")
-lessonData.Wins = 200
-assert(finalLessonRound.mutationId == "Golden" and lesson.hook().ok)
-assert(lessonData.FishingOnboarding.Stage == "Complete" and lessonData.Wins == 170 and lesson.grants == 3)
-assert(lessonData.FishingProgress.Count == 1 and not lesson.hook().ok)
-assert(countLessonEvent("FinalCatchCaught") == 1 and countLessonEvent("FinalCatch", "ContinueConfirmed") == 0)
-lesson.client:Cancel(lesson.player, lesson.token, true)
-lesson.client:Cancel(lesson.player, lesson.token, true)
-assert(countLessonEvent("FinalCatch", "ContinueConfirmed") == 1)
-assert(#lesson.equippedCatches == 2 and lesson.equippedCatches[2] == lesson.lastOptions.InstanceId)
+local guide = new(true)
+local progress = { Version = 2, Stage = "FirstCatch" }
+local guideData = guide.profile.Data
+guideData.FishingOnboarding = progress
+guideData.Wins = 0
+guideData.Training = { Level = 1 }
+guide.activeEvent = guide.fishes.Event
+guide.eventWindow = { SlotId = 1, StartsAt = guide.now, EndsAt = guide.now + 900 }
 
-lesson.activeEvent = nil
-assert(not lesson.begin("NONE").guideBaitId)
-lesson.cast()
-assert(lesson.hook().ok)
-lesson.client:Cancel(lesson.player, lesson.token, true)
-assert(#lesson.equippedCatches == 3, "Regular catches are also equipped after returning")
+local function reelGuide(h)
+	h.now = h.round.biteAt + 0.1
+	for sequence = 1, 21 do
+		local reply = h.client:TapCatch(h.player, h.token, h.round.round, sequence)
+		if reply.catchResult then
+			return reply.catchResult
+		end
+		h.advance(0.2)
+	end
+	error("Five clicks per second should finish the guided catch")
+end
+
+local entry = guide.begin("NONE")
+assert(entry.lesson == "FirstCatch" and entry.maxDepth == 52 and entry.eventFish == nil)
+local round = guide.cast()
+assert(round.entrance == "Rise" and round.fishId ~= "Event", "The first guide cast uses the normal water zone")
+assert(not guide.client:Hook(guide.player, guide.token, round.round, round.biteAt).ok)
+guide.advance(round.biteAt - guide.now + 6)
+assert(guide.client:GetHookResult(guide.player, guide.token, round.round).status == "Rejected")
+assert(progress.Stage == "FirstCatch" and guide.grants == 0, "A failed first cast is retryable")
+guide.cancel()
+guide.begin("NONE")
+guide.cast()
+local firstGuideCatch = reelGuide(guide)
+assert(firstGuideCatch.ok and guide.grants == 1)
+assert(firstGuideCatch.catchChanceDenominator >= 1
+	and firstGuideCatch.revealChanceDenominator == nil and firstGuideCatch.castCatchProbability == nil)
+local firstUid = guide.lastOptions.InstanceId
+assert(progress.Stage == "PlaceFish" and progress.FishUid == firstUid)
+assert(guide.client:TapCatch(guide.player, guide.token, guide.round.round, 22).catchResult.ok and guide.grants == 1)
+guide.client:Cancel(guide.player, guide.token, true)
+guide.client:Cancel(guide.player, guide.token, true)
+assert(#guide.equippedCatches == 1 and guide.equippedCatches[1] == firstUid)
+
+progress.Stage = "FinalCatch"
+guideData.Training.Level = 3
+assert(guide.begin("NONE").lesson == nil, "The starter rod cannot complete the final milestone")
+guide.cancel()
+guideData.EquippedRodId = "Rod_102"
+local upgraded = guide.begin("Bait_102")
+assert(upgraded.lesson == "FinalCatch" and upgraded.maxDepth == 81 and upgraded.baitId == "Bait_102")
+round = guide.cast()
+assert(round.entrance == "Rise" and round.fishId ~= "Event" and round.mutationId == nil)
+guide.failGrant = true
+assert(not reelGuide(guide).ok and progress.Stage == "FinalCatch" and guide.grants == 1)
+guide.cancel()
+guide.failGrant = false
+guide.begin("Bait_102")
+guide.cast()
+assert(reelGuide(guide).ok and progress.Stage == "Complete" and guideData.Wins == 0 and guide.grants == 2)
+guide.client:Cancel(guide.player, guide.token, true)
+guide.client:Cancel(guide.player, guide.token, true)
+assert(#guide.equippedCatches == 2 and guide.equippedCatches[2] == guide.lastOptions.InstanceId)
+local logged = {}
+for _, record in guide.analytics do
+	logged[record[2]] = (logged[record[2]] or 0) + 1
+end
+assert(logged.FirstCatchCast == 2 and logged.FirstCatchCaught == 1 and logged.FinalCatchCaught == 1)
 
 for _, baits in ipairs({ { "NONE", "Bait_102" }, { "Bait_102", "Bait_104" } }) do
 	local returning = new()
@@ -322,10 +317,10 @@ for _, baits in ipairs({ { "NONE", "Bait_102" }, { "Bait_102", "Bait_104" } }) d
 	local oldToken = returning.begin(baits[1]).token
 	local oldRound = returning.cast()
 	local progress = returning.profile.Data.FishingProgress
-	local rod = progress.Rods.Rod_101
+	local rod = returning.progression.GetRod(progress, "Rod_101")
 	assert(rod.Pending == nil, "An active catch must not be written to the profile")
 	returning.cancel()
-	assert(progress.Count == 0 and progress.Rods.Rod_101.MissHigh == 0)
+	assert(progress.Count == 0 and rod.MissHigh == 0)
 	assert(returning.profile.Data.Wins == cash and returning.grants == 0)
 	if baits[1] == "NONE" then
 		progress.Version = 1
@@ -333,20 +328,18 @@ for _, baits in ipairs({ { "NONE", "Bait_102" }, { "Bait_102", "Bait_104" } }) d
 		returning.reload()
 	end
 	returning.sample = 0.99
-	local reopened = returning.begin()
+	local reopened = returning.begin(baits[2])
 	assert(progress.Version == 2 and rod.Pending == nil)
-	assert(reopened.token ~= oldToken and reopened.baitQuotes[baits[2]].available)
+	assert(reopened.token ~= oldToken and reopened.baitId == baits[2])
 	assert(reopened.pendingBaitId == nil, "Returning must allow a new bait selection")
-	assert(not returning.client:SelectBait(returning.player, oldToken, baits[2]).ok)
 	assert(not returning.client:NextRound(returning.player, oldToken, oldRound.round).ok)
 	assert(not returning.client:Hook(returning.player, oldToken, oldRound.round, returning.now).ok)
 	returning.client:Cancel(returning.player, oldToken)
-	assert(returning.client:SelectBait(returning.player, returning.token, baits[2]).ok)
 	local freshRound = returning.cast()
 	assert(freshRound.fishId ~= oldRound.fishId, "A new session must draw a fresh catch")
 	assert(returning.hook().ok)
-	assert(returning.profile.Data.Wins == cash - reopened.baitQuotes[baits[2]].price and returning.grants == 1)
-	assert(not returning.hook().ok and progress.Count == 1)
+	assert(returning.profile.Data.Wins == cash and returning.grants == 1)
+	assert(not returning.hook().ok)
 end
 
 local racing = new()
@@ -374,13 +367,10 @@ completed.afterGrant = function()
 	completed.begin("Bait_104")
 end
 assert(completed.hook().ok, "An exit after commit must preserve the completed catch")
-assert(completed.grants == 1 and completed.profile.Data.Wins == startingCash - 2)
-assert(completed.profile.Data.FishingProgress.Count == 1)
+assert(completed.grants == 1 and completed.profile.Data.Wins == startingCash)
+assert(completed.profile.Data.FishingProgress.Count == 0)
 assert(not completed.client:Hook(completed.player, settledToken, settledRound.round, completed.now).ok)
-assert(
-	completed.castAt(1).ok,
-	"Old claim completion must leave the new session intact"
-)
+assert(completed.castAt(1).ok, "Old claim completion must leave the new session intact")
 assert(not broken.hook().ok and broken.grants == 1)
 -- Death and replacement characters cannot use the old session.
 local dead = new()

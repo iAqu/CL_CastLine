@@ -9,7 +9,7 @@ assert(
 	Progress.Advance(atBoundary, 1, Levels) == 1 and atBoundary.Level == 1000 and atBoundary.Xp == 0,
 	"Reaching the XP threshold must advance level 999 to 1000"
 )
-assert(Progress.GetLevel(Levels, atBoundary.Level).MaxCatchWeight == 1000)
+assert(Progress.GetLevel(Levels, atBoundary.Level).MaxCatchWeight == 10000)
 local stuckProfile = { Training = { Level = 999, Xp = xpTo1000 + 3 } }
 local recovered = Progress.Ensure(stuckProfile, Items, Levels)
 assert(recovered.Level == 1000 and recovered.Xp == 3, "Apply banked XP from players who were stuck at level 999")
@@ -17,7 +17,7 @@ assert(recovered.Level == 1000 and recovered.Xp == 3, "Apply banked XP from play
 assert(Progress.GetMaxLevel(Levels) == 1500)
 for level = 1, 1500 do
 	local row = Progress.GetLevel(Levels, level)
-	assert(row.Level == level and row.MaxCatchWeight == level)
+	assert(row.Level == level and row.MaxCatchWeight == level * 10)
 	local expectedXp = if level == 1500 then 0 else math.floor(5 + 0.006 * (level - 1) ^ 2.1 + 0.5)
 	assert(row.XpToNextLevel == expectedXp)
 end
@@ -36,7 +36,14 @@ t.Level, t.Xp, t.TrainingID = 0 / 0, math.huge, "Missing"
 Progress.Ensure(data, Items, Levels)
 assert(t.Level == 1 and t.Xp == 0 and t.TrainingID == "Training_101")
 assert(Progress.GetNextEquipment(Items, "Training_101").TrainingID == "Training_102")
-assert(Progress.GetNextEquipment(Items, "Training_112") == nil)
+assert(Progress.GetNextEquipment(Items, "Training_112") == Items.Training_113)
+assert(Items.Training_113.Price == 2.5e18 and Items.Training_113.XpPerRep == 4096)
+assert(Progress.GetNextEquipment(Items, "Training_140") == nil)
+local equipment = Progress.GetEquipment(Items)
+assert(#equipment == 40)
+for order, item in ipairs(equipment) do
+	assert(item.LayoutOrder == order and item.Model == "Barbell_" .. (100 + order))
+end
 assert(Progress.GetMultiplier({ GamePasses = { DoubleTrain = true } }) == 2)
 assert(Progress.GetMultiplier({ GamePasses = {} }) == 1)
 t.ResumeActive, t.LastActiveAt = true, 1000

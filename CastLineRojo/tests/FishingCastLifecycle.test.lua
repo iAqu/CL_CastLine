@@ -6,12 +6,17 @@ local function read(path)
 end
 
 local feedbackHarness = require("./helpers/FishingCastFeedbackHarness")
+local zones = assert(loadstring(read("src/ReplicatedFirst/Data/ZonesData.lua")))()
 local modules = {
 	petFeature = { Enabled = true },
 	config = assert(loadstring(read("src/ReplicatedStorage/Modules/FishingConfig.lua")))(),
+	depth = assert(loadstring(read("src/ReplicatedStorage/Modules/FishingDepth.lua")))(),
+	zones = zones,
+	deepCatchFishMotion = assert(loadstring(read("src/ReplicatedStorage/Modules/DeepCatchFishMotion.lua")))(),
 	rig = {},
 	water = {},
 	bite = {},
+	audio = {},
 	info = { new = function()
 		return { Destroy = function() end }
 	end },
@@ -39,12 +44,15 @@ local environment = setmetatable({
 		Parent = {
 			PetFeatureConfig = "petFeature",
 			FishingConfig = "config",
+			FishingDepth = "depth",
+			DeepCatchFishMotion = "deepCatchFishMotion",
 			FishingCastPresentation = "presentation",
 			FishingCastFeedback = "feedback",
 			FishingProjectileMath = "math",
 			FishingRigUtil = "rig",
 			WaterSurfaceUtil = "water",
 			FishingBiteSequence = "bite",
+			FishingAudio = "audio",
 			FishingSequenceInfo = "info",
 			FishingRoll = "roll",
 			RarityConfig = "rarity",
@@ -57,6 +65,9 @@ local environment = setmetatable({
 		GetService = function(_, name)
 			if name == "TweenService" then return tweenService end
 			if name == "UserInputService" then return inputService end
+			if name == "ReplicatedFirst" then
+				return { Data = { ZonesData = "zones" } }
+			end
 			return if name == "Workspace" then workspace else {}
 		end,
 	},
@@ -69,6 +80,9 @@ local environment = setmetatable({
 		end,
 	},
 	UDim2 = {
+		new = function(xScale, xOffset, yScale, yOffset)
+			return { X = { Scale = xScale, Offset = xOffset }, Y = { Scale = yScale, Offset = yOffset } }
+		end,
 		fromScale = function(x, y)
 			return { X = x, Y = y }
 		end,
@@ -101,6 +115,61 @@ modules.presentation = assert(load(read("src/ReplicatedStorage/Modules/FishingCa
 local Sequence = assert(
 	load(read("src/ReplicatedStorage/Modules/FishingCastSequence.lua"), "FishingCastSequence", "t", environment)
 )()
+
+do
+	local function screen(width, height)
+		local gui = { Parent = true, AbsoluteSize = { X = width, Y = height } }
+		local update
+		function gui:GetPropertyChangedSignal(property)
+			assert(property == "AbsoluteSize")
+			return { Connect = function(_, callback)
+				update = callback
+				return { Disconnect = function() update = nil end }
+			end }
+		end
+		function gui:resize(x, y)
+			self.AbsoluteSize = { X = x, Y = y }
+			if update then update() end
+		end
+		return gui
+	end
+	local size = environment.UDim2.new(0.2, 0, 0.7, 0)
+	local segmentSize = environment.UDim2.new(1, 0, 0, 5)
+	local holder = { Parent = true, Size = size }
+	local segment = { Parent = true, Size = segmentSize }
+	local castGui, sequenceGui = screen(1920, 1080), screen(1920, 1080)
+	local catchHolder = { Size = size }
+	local owner = setmetatable({
+		originals = {},
+		meter = {
+			gui = castGui,
+			holder = holder,
+			bar = {
+				Size = environment.UDim2.new(0.2675, 0, 0.6837, 0),
+				FindFirstChild = function(_, name) return if name == "Seg1" then segment else nil end,
+			},
+		},
+		gui = sequenceGui,
+		catchMeter = { holder = catchHolder, Destroy = function() end },
+	}, Sequence)
+	local function assertSize(width, height)
+		assert(math.abs(holder.Size.X - width) < 1e-6 and math.abs(holder.Size.Y - height) < 1e-6)
+		assert(catchHolder.Size == size, "The catch UI uses its own Studio layout")
+	end
+	owner:_bindMeterLayout()
+	assertSize(384, 756)
+	assert(segment.Size.Y.Offset == 0 and math.abs(segment.Size.Y.Scale * 756 * 0.6837 - 5) < 1e-6)
+	castGui:resize(840, 360)
+	sequenceGui:resize(844, 390)
+	assertSize(128, 252)
+	castGui:resize(440, 360)
+	assertSize(384 * 440 / 1440, 231)
+
+	owner:Destroy()
+	assert(holder.Size == size and segment.Size == segmentSize)
+	castGui:resize(1920, 1080)
+	assert(holder.Size == size, "A finished fishing session must stop resizing its meter")
+end
 
 do
 	local bursts, showcases, eggSuccess, drops, clears = 0, 0, 0, 0, 0
@@ -180,7 +249,7 @@ do
 	timeline.phase, timeline.startedAt = "Caught", startedAt + settings.LiftTime
 	local _, afterCaught = sequence:_showcaseProgress(timeline.startedAt)
 	assert(math.abs(beforeCaught - afterCaught) < 0.00001, "Caught must continue the pullback without a jump")
-	local _, finished = sequence:_showcaseProgress(timeline.startedAt + settings.ShowcaseHold)
+	local _, finished = sequence:_showcaseProgress(timeline.startedAt + settings.EggShowcaseHold)
 	assert(finished == 1, "Finish the full showcase before the return prompt")
 end
 
@@ -249,6 +318,8 @@ do
 		landedAt = 10,
 		roundRetryAt = 10,
 		fishingDepth = 100,
+		diveTime = modules.config.GetDiveTime(100),
+		waterEntrySpeed = 24,
 		baitBaseSize = vector(1, 3, 1),
 		wind = { Volume = 1, Stop = function() end },
 		_waterTarget = function() return surface end,
@@ -257,11 +328,25 @@ do
 	}, Sequence)
 	cast:_updateBait(10, 0)
 	assert(cast.baitPosition.Y == surface.Y, "Start the descent at the actual water surface")
-	cast:_updateBait(10.6, 0.6)
-	assert(math.abs(cast.baitPosition.Y - (surface.Y - 50)) < 1e-6, "Bait should be halfway down after 0.6 seconds")
-	assert(math.abs(cast:_diveOffset(10.6) - (cast.baitPosition.Y - surface.Y)) < 1e-6, "Camera uses the same descent")
-	cast:_updateBait(11.2, 0.6)
-	assert(cast.baitPosition.Y == surface.Y - 100, "Complete the descent before a delayed round arrives")
+	local _, entrySpeed = cast:_sampleDive(10)
+	assert(entrySpeed == 24, "Carry downward speed through the water surface")
+	cast:_updateBait(10.75, 0.75)
+	local depth, speed = cast:_sampleDive(10.75)
+	assert(depth > 0 and speed > 0, "Continue the dive under the water surface")
+	assert(math.abs(cast.baitPosition.Y - (surface.Y - depth)) < 1e-6, "Bait follows the shared dive sample")
+	assert(math.abs(cast:_diveOffset(10.75) - (cast.baitPosition.Y - surface.Y)) < 1e-6, "Camera uses the same descent")
+	cast:_alignLandingDive(10.75, 11.7)
+	local alignedDepth, alignedSpeed = cast:_sampleDive(10.75)
+	assert(alignedDepth == depth and math.abs(alignedSpeed - speed) < 1e-6, "Server correction preserves depth and speed")
+	local deepest, turnSpeed = cast:_sampleDive(11.48)
+	assert(math.abs(deepest - 101.2) < 1e-6 and math.abs(turnSpeed) < 1e-6, "Overshoot once and reverse at rest")
+	local duringReturn, returnSpeed = cast:_sampleDive(11.59)
+	assert(duringReturn < deepest and duringReturn > 100 and returnSpeed < 0, "Return towards fishing depth")
+	cast:_alignLandingDive(11.59, 12)
+	assert(cast:_sampleDive(11.59) == duringReturn, "A late server reply must not restart the rebound")
+	local finalDepth, finalSpeed = cast:_sampleDive(11.7)
+	assert(finalDepth == 100 and finalSpeed == 0, "Reach the server deadline at rest")
+	cast:_updateBait(11.7, 0.75)
 	cast:_updateBait(12, 0.8)
 	assert(cast.baitPosition.Y == surface.Y - 100 and retryCount == 4, "Keep depth while retrying the round")
 	cast.fishingDepth = 0
@@ -451,6 +536,46 @@ do
 	environment.os, workspace.GetServerTimeNow = originalOs, originalGetServerTimeNow
 end
 
+do
+	local originalOs, originalGetServerTimeNow = environment.os, workspace.GetServerTimeNow
+	for _, receiptAt in { 10.05, 12.5, 13 } do
+		environment.os = { clock = function() return receiptAt end }
+		workspace.GetServerTimeNow = function() return 90 + receiptAt end
+		local round = { ok = true, round = 1, startedAt = 100.15, readyAt = 102.74, biteAt = 107.74, entrance = "Rise" }
+		local probe = setmetatable({
+			landedAt = 10,
+			fishingDepth = 300,
+			landingView = {},
+			readyAt = 11.88,
+			options = {
+				requestRound = function()
+					return {
+						andThen = function(promise, callback)
+							callback(round)
+							return promise
+						end,
+						catch = function() end,
+					}
+				end,
+			},
+			_startBiteRound = function(self, _, readyAt)
+				assert(readyAt == self.readyAt and math.abs(readyAt - 12.74) < 1e-8)
+			end,
+		}, Sequence)
+		probe:_requestBiteRound()
+		if receiptAt < 12 then
+			assert(math.abs(probe:_diveEndAt() - 12.03) < 1e-8 and probe.deepCatchCoverAt == probe.readyAt,
+				"Schedule the rebound to end before the landing hold")
+			assert(probe:GetDeepCatchCoverOpacity(12.23) == 0, "Keep the landed bait visible through the hold")
+			assert(math.abs(probe:GetDeepCatchCoverOpacity(12.53) - 0.5) < 1e-8)
+		else
+			assert(probe.diveMotion == nil and probe:GetDeepCatchCoverOpacity(receiptAt) == 0,
+				"Late packets must not restart a finished dive or flash the cover")
+		end
+	end
+	environment.os, workspace.GetServerTimeNow = originalOs, originalGetServerTimeNow
+end
+
 -- 声音与角色特效跟随实际动画起播，前挥触发不能提前或重复。
 do
 	local starts, cues, phases, effects, swings, releases = 0, {}, {}, 0, 0, 0
@@ -545,6 +670,72 @@ sequence:Cast(1)
 assert(sequence.distance == 55, "Waiting input must not start another cast")
 assert(feedbackCount == 1, "Repeated taps must not replay feedback")
 
+do
+	local sample
+	local depthCast = setmetatable({
+		phase = "Preparing",
+		folder = sequence.folder,
+		info = {
+			depthCast = true,
+			SetDepthCastDisplay = function(_, luck, zone, settledAt)
+				sample = { luck = luck, zone = zone.DisplayName, settledAt = settledAt }
+			end,
+		},
+		_castFeedback = function() end,
+		_sampleDive = function(self) return self.sampledDepth end,
+	}, Sequence)
+	depthCast:Cast(0.5, 55, 5, nil, { depth = 500, diveTime = 2 })
+	depthCast:_updateDepthCastDisplay(9)
+	assert(sample == nil, "Confirmation cannot start Luck during the windup")
+
+	depthCast.flightStarted, depthCast.flightDuration = 10, 2
+	depthCast:_updateDepthCastDisplay(10)
+	assert(sample.luck == 1 and sample.zone == "Shallows", "Start the flight at 1X and surface depth")
+	depthCast:_updateDepthCastDisplay(11)
+	assert(sample.luck == 1 and sample.zone == "Shallows", "Keep Luck at 1X throughout the flight")
+
+	depthCast.landedAt, depthCast.fishingDepth, depthCast.sampledDepth = 12, 1000, 0
+	depthCast:_updateDepthCastDisplay(12)
+	assert(sample.luck == 1, "Start the dive at 1X")
+	depthCast.sampledDepth = 168
+	depthCast:_updateDepthCastDisplay(12.5)
+	assert(sample.luck == 2.5 and sample.zone == "Shallows", "Sample Luck halfway through the first zone")
+	depthCast:_updateDepthCastDisplay(12.75)
+	assert(sample.luck == 2.5, "Elapsed time alone must not change Luck")
+	depthCast.sampledDepth = 335.99
+	depthCast:_updateDepthCastDisplay(12.75)
+	assert(sample.luck > 2.5 and sample.luck < 4 and sample.zone == "Shallows",
+		"Increase Luck with depth before reaching the boundary")
+	depthCast.sampledDepth = 336
+	depthCast:_updateDepthCastDisplay(12.75)
+	assert(sample.luck == 4 and sample.zone == "Coral Reef",
+		"Use server depth coordinates at an exact zone boundary")
+	depthCast.sampledDepth = 1002
+	depthCast:_updateDepthCastDisplay(13.5)
+	local deepLuck = sample.luck
+	assert(deepLuck == 9.5625 and sample.zone == "Mangrove Swamp", "Clamp Luck and zone to the target depth")
+	depthCast:_updateDepthCastDisplay(14)
+	assert(sample.luck == deepLuck and sample.zone == "Mangrove Swamp" and sample.settledAt == 14,
+		"Keep the target multiplier and zone through the end of the dive")
+
+	depthCast.info.depthCastFinished = true
+	local final = sample
+	depthCast:_updateDepthCastDisplay(15)
+	assert(sample == final, "Ending the Luck HUD stops the cast from updating it")
+
+	local shallowCast = setmetatable({
+		phase = "Preparing",
+		folder = sequence.folder,
+		info = { depthCast = true, SetDepthCastDisplay = depthCast.info.SetDepthCastDisplay },
+		_castFeedback = function() end,
+	}, Sequence)
+	shallowCast:Cast(0.5, 55, 5, nil, { depth = 84, diveTime = 2 })
+	shallowCast.flightStarted, shallowCast.landedAt = 10, 12
+	shallowCast:_updateDepthCastDisplay(14)
+	assert(sample.luck == 2.5 and sample.luck < deepLuck and sample.settledAt == 14,
+		"With the same server Luck, a shallower cast must finish at a lower displayed value")
+end
+
 local fixedClicks, fixedTicks = {}, {}
 local fixed = setmetatable({
 	phase = "Preparing",
@@ -595,6 +786,113 @@ assert(fixed.meter.prompt.Text == "PRESS A TO CAST!", "The controller hint must 
 inputService.PreferredInput = "Touch"
 fixed:_updatePresentation(fixed.meterStarted + 0.5, 0)
 assert(fixed.meter.prompt.Text == "TAP TO CAST!", "Switching away from gamepad must restore the authored text")
+
+fixed.options = { guide = true, guideCastDepth = 81 }
+inputService.PreferredInput = "Gamepad"
+fixed:_updatePresentation(fixed.meterStarted + 0.5, 0)
+assert(fixed.meter.prompt.Text == "PRESS A NEAR THE TOP  ·  MAX DEPTH 81")
+inputService.PreferredInput = "Touch"
+fixed:_updatePresentation(fixed.meterStarted + 0.5, 0)
+assert(fixed.meter.prompt.Text == "CAST NEAR THE TOP  ·  MAX DEPTH 81")
+fixed.options = nil
+
+local finger = { Destroy = function(self) self.destroyed = true end }
+local instructionView = {
+	CreateTapFinger = function(parent)
+		finger.Parent = parent
+		return finger
+	end,
+}
+local catchMeterModule = assert(load(read("src/ReplicatedStorage/Modules/FishingCatchMeter.lua"), "FishingCatchMeter", "t", setmetatable({
+	game = environment.game,
+	script = { Parent = { FishingInstructionView = instructionView } },
+	require = function(module) return module end,
+	UDim2 = environment.UDim2,
+	Vector2 = { new = function(x, y) return { X = x, Y = y } end },
+	Enum = { PreferredInput = { Gamepad = "Gamepad", Touch = "Touch" }, DominantAxis = { Height = "Height" } },
+	Instance = { new = function() return {} end },
+	task = { spawn = function() end },
+}, { __index = getfenv() })))()
+local marker = { Position = environment.UDim2.new(0.5, 3, 0.7, 0) }
+local gradient, prompt = {}, { Text = "CLICK!", ZIndex = 12 }
+local screen = {
+	Enabled = true,
+	IsA = function(_, class) return class == "ScreenGui" end,
+	Meter = { Prompt = prompt, Bar = {
+		Marker = marker,
+		FindFirstChildOfClass = function() return gradient end,
+	} },
+}
+local playerGui = { FindFirstChild = function(_, name)
+	assert(name == "CastMeterGui_new")
+	return screen
+end }
+local guideMeter = catchMeterModule.new(playerGui)
+assert(not screen.Enabled and finger.Parent == prompt and finger.Visible)
+assert(finger.Size.Y == 2, "The square finger cue must be twice the text box height")
+assert(finger.Position.X == 0.5 and finger.Position.Y + finger.Size.Y / 2 < 0,
+	"The entire finger belongs above the prompt")
+for _, sample in {
+	{ "Gamepad", "PRESS A REPEATEDLY!", 0, 1, 1 },
+	{ "Touch", "TAP FAST!", 0.5, 0.5, 0.85 },
+	{ "KeyboardAndMouse", "CLICK FAST!", 1, 0, 1 },
+} do
+	inputService.PreferredInput = sample[1]
+	guideMeter:Update(true, sample[3], 1 + sample[3] * 0.36, "Reel")
+	assert(screen.Enabled and prompt.Text == sample[2])
+	assert(marker.Position.X.Scale == 0.5 and marker.Position.X.Offset == 3, "Keep the authored X position")
+	assert(marker.Position.Y.Scale == sample[4] and gradient.Offset.Y == sample[4] - 0.5,
+		"Follow the progress with both the marker and the color boundary")
+	assert(math.abs(guideMeter.fingerScale.Scale - sample[5]) < 1e-6, "The tap cue must shrink and rebound")
+end
+guideMeter:Update(false, 0, 2)
+assert(not screen.Enabled)
+guideMeter:Update(true, 0.25, 3)
+assert(guideMeter.fingerScale.Scale == 1, "Restart the animation on the next catch")
+guideMeter:Destroy()
+assert(not screen.Enabled and finger.destroyed and prompt.Text == "CLICK!")
+
+local regularMeter = catchMeterModule.new(playerGui)
+for _, sample in {
+	{ "Gamepad", "PRESS A TO HOOK!" },
+	{ "Touch", "TAP TO HOOK!" },
+	{ "KeyboardAndMouse", "CLICK TO HOOK!" },
+} do
+	inputService.PreferredInput = sample[1]
+	regularMeter:Update(true, 0.35, 4, "Hook")
+	assert(screen.Enabled and prompt.Text == sample[2] and regularMeter.finger.Visible)
+end
+regularMeter:Update(true, 0.52, 4.2, "Surge")
+assert(prompt.Text == "HOLD ON!")
+regularMeter:Update(true, 0.5, 4.4, "Reel")
+assert(prompt.Text == "CLICK FAST!")
+regularMeter:Destroy()
+
+local deepBite = {
+	timeline = { phase = "Approaching", deepCatch = true, biteAt = 18 },
+	TryHook = function(self, now)
+		self.timeline.phase, self.timeline.awaitingHook, self.hookedAt = "Struggling", true, now
+	end,
+}
+local catcher = setmetatable({
+	bite = deepBite,
+	round = 1,
+	localRoundStart = 10,
+	serverRoundStart = 200,
+	catchProgressSequence = 0,
+}, Sequence)
+local automatic = { sequence = 0, progress = 0.35, hookedAt = 209.6, lastTapAt = 209.6 }
+catcher:OnCatchHooked(2, automatic)
+assert(catcher.catchHookedAt == nil, "Ignore an automatic hook for another round")
+catcher:OnCatchHooked(1, automatic)
+assert(catcher.catchHookedAt == 209.6 and not deepBite.hookedAt)
+deepBite.timeline.phase = "Bite"
+catcher:_presentCatchHook(deepBite)
+assert(math.abs(deepBite.hookedAt - 19.6) < 1e-6, "Use the authoritative hook time after the bite becomes visible")
+catcher:_applyCatchProgress(deepBite, { sequence = 1, progress = 0.43, hookedAt = 209.6, lastTapAt = 209.8 })
+catcher:OnCatchHooked(1, automatic)
+assert(catcher.catchProgress == 0.43 and catcher.catchProgressAt == 209.8, "A late hook signal must not rewind progress")
+inputService.PreferredInput = "Touch"
 local movingY = fixed.meter.marker.Position.Y
 assert(movingY < startY and movingY > 0, "The fixed-distance meter must animate before casting")
 fixed.meterProgress, fixed.meterDirection = 0, 1
@@ -887,7 +1185,41 @@ impulses:_impulse(cameraConfig.Perfect, 1.05)
 assert(fovAt(1.1) > -8, "Independent FOV effects must combine")
 assert(fovAt(2) == 0 and #impulses.impulses == 0)
 
--- 落水位移按鱼饵尺寸缩放，三段之间连续，结束后只保留轻微漂浮。
+do
+	local camera = setmetatable({
+		flightStarted = 0,
+		velocity = { Magnitude = 300 },
+		fishingDepth = 36,
+		diveTime = 1,
+		landedAt = 2,
+		diveFromFov = 77,
+	}, Sequence)
+	assert(camera:_flightFovOffset(0) == 0 and camera:_flightFovOffset(0.05) == 10,
+		"The cast must hit the release peak before handing FOV to flight speed")
+	assert(camera:_flightFovOffset(0.3) < 14 and camera:_flightFovOffset(1) == 14,
+		"Release and flight must trade weight rather than stack their offsets")
+	assert(camera:_diveFov(2) == 77, "Touchdown must begin at the last rendered lens")
+	local dive = cameraConfig.Dive
+	local attackAt = camera.landedAt + dive.EntryImpactAttack
+	local recoveredAt = attackAt + dive.EntryImpactRecovery + 1e-6
+	local peak, recovered = camera:_diveFov(attackAt), camera:_diveFov(recoveredAt)
+	local entryFov = dive.EntryFov
+	dive.EntryFov = 0
+	local basePeak, baseRecovered = camera:_diveFov(attackAt), camera:_diveFov(recoveredAt)
+	dive.EntryFov = entryFov
+	assert(math.abs(peak - basePeak + entryFov) < 1e-6, "Deep touchdown must apply one entry FOV impulse")
+	assert(math.abs(recovered - baseRecovered) < 1e-6, "Entry impact must end before the dive settles")
+	assert(camera:_diveFov(2.35) > 68, "A shallow dive must show widening at its own peak speed")
+	assert(camera:_diveFov(3.05, 76) == 58 and camera:_diveFov(3.24, 76) == 60,
+		"The brake and 60-degree recovery must remain visible when the fish POV begins")
+	assert(camera:_diveFov(3.5, 74) == 74, "The fish POV lens must take over after recovery")
+	camera.bite = { timeline = { startedAt = 4 }, liftPlan = { exitAt = 0.25, timing = { riseEnd = 0.4 } } }
+	assert(camera:_riseFovOffset(4.08) == 7 and math.abs(camera:_riseFovOffset(4.3) - 10) < 0.00001,
+		"Fish lift must widen at takeoff and reach its single peak on exit")
+	assert(camera:_riseFovOffset(4.5) == 0, "The display lens must be restored by the apex")
+end
+
+-- 落水位移按鱼饵尺寸缩放，回弹之后在目标位置停留。
 for _, height in ipairs({ 0.8, 2 }) do
 	local bounce = setmetatable({ bait = { Size = { Y = height } } }, Sequence)
 	local function near(actual, expected)
@@ -897,6 +1229,9 @@ for _, height in ipairs({ 0.8, 2 }) do
 	near(bounce:_landingOffset(0.12), -height * 0.65)
 	near(bounce:_landingOffset(0.3), height * modules.config.Landing.ReboundHeight)
 	near(bounce:_landingOffset(0.5), 0)
+	local readyAt = modules.config.GetLandingSettleTime(0)
+	near(readyAt - 0.5, 0.35)
+	near(bounce:_landingOffset(readyAt), 0)
 	assert(bounce:_landingOffset(0.06) < 0, "Bait must sink before rebounding")
 	assert(bounce:_landingOffset(0.25) > 0, "Rebound must carry bait above its floating position")
 	assert(bounce:_landingOffset(0.4) < 0, "Landing must cross below rest during its smaller rebound")
@@ -1066,7 +1401,8 @@ do
 		end
 		local owner = setmetatable({
 			gui = gui, folder = {}, bait = {}, baitBaseSize = vector(1, 4, 1),
-			baitHighlight = {}, baitAppearance = {},
+			baitHighlight = {}, baitAppearance = {}, baitLight = { Enabled = false },
+			waitingBaitFill = {}, bitingBaitFill = {},
 		}, Sequence)
 		owner:_initBitePrompt()
 		local prompt, scale = owner.bitePrompt, owner.bitePromptScale
@@ -1076,12 +1412,21 @@ do
 			"Exempt only the runtime bite prompt from fishing billboard suppression")
 		assert(not prompt.Enabled and scale.Scale == settings.StartScale)
 		assert(prompt.StudsOffsetWorldSpace.Y == 2 + settings.HeightOffset, "Place the icon above this bait's top")
-		for _, phase in ipairs({ "Waiting", "Approaching", "Holding", "Nibbling" }) do
+		owner:_presentBait("Waiting", 0)
+		assert(not owner.baitLight.Enabled, "Keep bait lighting off before water entry")
+		assert(owner.baitHighlight.FillTransparency == 1, "Enable the brighter bait fill only after landing")
+		owner.landedAt = 0
+		for _, phase in ipairs({ "Settling", "Waiting", "Approaching", "Holding", "Nibbling" }) do
 			owner:_presentBait(phase, 0.1)
 			assert(not prompt.Enabled, "Only a true bite may display the prompt")
+			assert(owner.baitLight.Enabled, "Keep bait lit after landing during " .. phase)
+			assert(owner.baitHighlight.FillColor == owner.waitingBaitFill and owner.baitHighlight.FillTransparency < 0.7,
+				"Make the bait body easier to see during " .. phase)
 		end
 		owner:_presentBait("Bite", 0)
 		assert(prompt.Enabled and math.abs(scale.Scale - settings.StartScale) < 1e-6)
+		assert(owner.baitLight.Enabled, "Keep bait lit during a bite")
+		assert(owner.baitHighlight.FillColor == owner.bitingBaitFill, "Keep the bite color distinct from the water fill")
 		owner:_presentBait("Bite", settings.PopTime * 0.6)
 		assert(scale.Scale > 1, "The popup must briefly overshoot")
 		for _, elapsed in ipairs({ settings.PopTime, settings.PopTime + 0.1, 2 }) do
@@ -1092,6 +1437,12 @@ do
 			owner:_presentBait(phase, 0)
 			assert(not prompt.Enabled and math.abs(scale.Scale - settings.StartScale) < 1e-6,
 				"Hooking, timeout and retry must immediately hide and reset the icon")
+		end
+		for _, phase in ipairs({ "Reeling", "Lifting", "Caught", "Reeled" }) do
+			owner:_presentBait("Waiting", 0)
+			owner:_presentBait(phase, 0)
+			assert(not owner.baitLight.Enabled, "Extinguish the bait light during " .. phase)
+			assert(owner.baitHighlight.FillTransparency == 1, "Clear the bait fill during " .. phase)
 		end
 		owner:_presentBait("Bite", 0)
 		assert(prompt.Enabled and clones == 1, "A new round must reuse the clone and replay the popup")
@@ -1236,6 +1587,26 @@ do
 	session:Update(12, 1 / 60)
 	assert(table.concat(order, ",") == "base,characterVFX,held pose,held fish" and not session.line.Enabled,
 		"The first held-fish frame applies the custom shot and hides the fishing line")
+
+	for _, profile in { "Normal", "Godlike" } do
+		local previousBaitPosition, presentedBaitPosition = {}, {}
+		session.options = {}
+		session.phase = "Waiting"
+		session.castProfile = { Id = profile }
+		session.bait = { Parent = true, Position = previousBaitPosition }
+		session.bite = {
+			Present = function()
+				session.bait.Position = presentedBaitPosition
+			end,
+		}
+		session._updateDiveEffects = function(self)
+			assert(self.bait.Position == presentedBaitPosition, "Dive VFX must see the same-frame bait pose")
+		end
+		session.characterVFX.UpdateTrails = function(_, _, _, baitPosition)
+			assert(baitPosition == presentedBaitPosition, "The rainbow trail must see the same-frame bait pose")
+		end
+		session:Update(13, 1 / 60)
+	end
 end
 
 -- 鱼的拉远在上升期间完成，追随从破水后的滞后窗口开始。

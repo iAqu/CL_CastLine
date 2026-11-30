@@ -5,7 +5,8 @@ export type BaitConfig = {
 	Rarity: string,
 	Icon: string,
 	LayoutOrder: number,
-	LuckBoost: number,
+	BaitPower: number,
+	Price: number,
 }
 
 local data: {[string]: BaitConfig} = {
@@ -14,9 +15,10 @@ local data: {[string]: BaitConfig} = {
 		DisplayName = "Bait",
 		Model = "DefaultBait",
 		Rarity = "Common",
-		Icon = "nil",
+		Icon = "rbxassetid://136105271151966",
 		LayoutOrder = 1,
-		LuckBoost = 0,
+		BaitPower = 0,
+		Price = 0,
 	},
 	Bait_102 = {
 		BaitID = "Bait_102",
@@ -25,7 +27,8 @@ local data: {[string]: BaitConfig} = {
 		Rarity = "Common",
 		Icon = "rbxassetid://101323984361777",
 		LayoutOrder = 2,
-		LuckBoost = 10,
+		BaitPower = 1,
+		Price = 50,
 	},
 	Bait_103 = {
 		BaitID = "Bait_103",
@@ -34,7 +37,8 @@ local data: {[string]: BaitConfig} = {
 		Rarity = "Common",
 		Icon = "rbxassetid://74002202636525",
 		LayoutOrder = 3,
-		LuckBoost = 20,
+		BaitPower = 2,
+		Price = 1500,
 	},
 	Bait_104 = {
 		BaitID = "Bait_104",
@@ -43,7 +47,8 @@ local data: {[string]: BaitConfig} = {
 		Rarity = "Uncommon",
 		Icon = "rbxassetid://119582100449753",
 		LayoutOrder = 4,
-		LuckBoost = 30,
+		BaitPower = 3,
+		Price = 22500,
 	},
 	Bait_105 = {
 		BaitID = "Bait_105",
@@ -52,7 +57,8 @@ local data: {[string]: BaitConfig} = {
 		Rarity = "Uncommon",
 		Icon = "rbxassetid://108488333142482",
 		LayoutOrder = 5,
-		LuckBoost = 40,
+		BaitPower = 4,
+		Price = 275000,
 	},
 	Bait_106 = {
 		BaitID = "Bait_106",
@@ -61,7 +67,8 @@ local data: {[string]: BaitConfig} = {
 		Rarity = "Rare",
 		Icon = "rbxassetid://133711485870057",
 		LayoutOrder = 6,
-		LuckBoost = 50,
+		BaitPower = 5,
+		Price = 2200000,
 	},
 	Bait_107 = {
 		BaitID = "Bait_107",
@@ -70,7 +77,8 @@ local data: {[string]: BaitConfig} = {
 		Rarity = "Rare",
 		Icon = "rbxassetid://77914670829519",
 		LayoutOrder = 7,
-		LuckBoost = 60,
+		BaitPower = 6,
+		Price = 17500000,
 	},
 	Bait_108 = {
 		BaitID = "Bait_108",
@@ -79,7 +87,8 @@ local data: {[string]: BaitConfig} = {
 		Rarity = "Epic",
 		Icon = "rbxassetid://99909634314247",
 		LayoutOrder = 8,
-		LuckBoost = 70,
+		BaitPower = 7,
+		Price = 87500000,
 	},
 	Bait_109 = {
 		BaitID = "Bait_109",
@@ -88,7 +97,8 @@ local data: {[string]: BaitConfig} = {
 		Rarity = "Epic",
 		Icon = "rbxassetid://121914092232072",
 		LayoutOrder = 9,
-		LuckBoost = 80,
+		BaitPower = 8,
+		Price = 450000000,
 	},
 	Bait_110 = {
 		BaitID = "Bait_110",
@@ -97,7 +107,8 @@ local data: {[string]: BaitConfig} = {
 		Rarity = "Legendary",
 		Icon = "rbxassetid://74482879540387",
 		LayoutOrder = 10,
-		LuckBoost = 90,
+		BaitPower = 9,
+		Price = 1800000000,
 	},
 	Bait_111 = {
 		BaitID = "Bait_111",
@@ -106,7 +117,8 @@ local data: {[string]: BaitConfig} = {
 		Rarity = "Legendary",
 		Icon = "rbxassetid://95528314559023",
 		LayoutOrder = 11,
-		LuckBoost = 100,
+		BaitPower = 10,
+		Price = 7250000000,
 	},
 	Bait_112 = {
 		BaitID = "Bait_112",
@@ -115,7 +127,8 @@ local data: {[string]: BaitConfig} = {
 		Rarity = "Mythic",
 		Icon = "rbxassetid://117916339195907",
 		LayoutOrder = 12,
-		LuckBoost = 110,
+		BaitPower = 11,
+		Price = 30000000000,
 	},
 	Bait_113 = {
 		BaitID = "Bait_113",
@@ -124,7 +137,8 @@ local data: {[string]: BaitConfig} = {
 		Rarity = "Mythic",
 		Icon = "rbxassetid://113679978133750",
 		LayoutOrder = 13,
-		LuckBoost = 120,
+		BaitPower = 12,
+		Price = 120000000000,
 	},
 	Bait_114 = {
 		BaitID = "Bait_114",
@@ -133,7 +147,8 @@ local data: {[string]: BaitConfig} = {
 		Rarity = "Secret",
 		Icon = "rbxassetid://75661079138820",
 		LayoutOrder = 14,
-		LuckBoost = 130,
+		BaitPower = 13,
+		Price = 475000000000,
 	},
 	Bait_115 = {
 		BaitID = "Bait_115",
@@ -142,7 +157,8 @@ local data: {[string]: BaitConfig} = {
 		Rarity = "Secret",
 		Icon = "rbxassetid://125220512378752",
 		LayoutOrder = 15,
-		LuckBoost = 140,
+		BaitPower = 14,
+		Price = 1900000000000,
 	},
 	Bait_116 = {
 		BaitID = "Bait_116",
@@ -151,7 +167,8 @@ local data: {[string]: BaitConfig} = {
 		Rarity = "Divine",
 		Icon = "rbxassetid://82079436914725",
 		LayoutOrder = 16,
-		LuckBoost = 150,
+		BaitPower = 15,
+		Price = 5750000000000,
 	},
 	Bait_117 = {
 		BaitID = "Bait_117",
@@ -160,7 +177,8 @@ local data: {[string]: BaitConfig} = {
 		Rarity = "Divine",
 		Icon = "rbxassetid://91713683654495",
 		LayoutOrder = 17,
-		LuckBoost = 160,
+		BaitPower = 16,
+		Price = 17250000000000,
 	},
 	Bait_118 = {
 		BaitID = "Bait_118",
@@ -169,7 +187,8 @@ local data: {[string]: BaitConfig} = {
 		Rarity = "Celestial",
 		Icon = "rbxassetid://96955347963229",
 		LayoutOrder = 18,
-		LuckBoost = 170,
+		BaitPower = 17,
+		Price = 52500000000000,
 	},
 	Bait_119 = {
 		BaitID = "Bait_119",
@@ -178,7 +197,8 @@ local data: {[string]: BaitConfig} = {
 		Rarity = "Celestial",
 		Icon = "rbxassetid://96056414161039",
 		LayoutOrder = 19,
-		LuckBoost = 180,
+		BaitPower = 18,
+		Price = 157500000000000,
 	},
 	Bait_120 = {
 		BaitID = "Bait_120",
@@ -187,7 +207,8 @@ local data: {[string]: BaitConfig} = {
 		Rarity = "Eternal",
 		Icon = "rbxassetid://129550122979349",
 		LayoutOrder = 20,
-		LuckBoost = 190,
+		BaitPower = 19,
+		Price = 475000000000000,
 	},
 	Bait_121 = {
 		BaitID = "Bait_121",
@@ -196,7 +217,8 @@ local data: {[string]: BaitConfig} = {
 		Rarity = "Eternal",
 		Icon = "rbxassetid://134564836110765",
 		LayoutOrder = 21,
-		LuckBoost = 200,
+		BaitPower = 20,
+		Price = 1425000000000000,
 	},
 }
 

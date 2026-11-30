@@ -21,6 +21,26 @@ local LUCK_COLORS = {
 	{ "FFFFFF", "FFD73C" },
 }
 
+local ZONE_COLORS = {
+	Zone_1 = "E8D298",
+	Zone_2 = "35D9C5",
+	Zone_3 = "887C45",
+	Zone_4 = "98552F",
+	Zone_5 = "238652",
+	Zone_6 = "E6B33F",
+	Zone_7 = "C9E8FF",
+	Zone_8 = "F070BC",
+	Zone_9 = "17336A",
+	Zone_10 = "C48A47",
+	Zone_11 = "C7B8A1",
+	Zone_12 = "A9F21F",
+	Zone_13 = "F04A29",
+	Zone_14 = "5AFFC8",
+	Zone_15 = "8B43E5",
+}
+local DEPTH_CAST_HOLD = 0.75
+local DEPTH_CAST_FADE = 0.25
+
 local function child(parent, name, className)
 	local instance = parent:FindFirstChild(name)
 	assert(instance and instance:IsA(className), parent:GetFullName() .. "." .. name .. " must be a " .. className)
@@ -31,10 +51,12 @@ function FishingSequenceInfo.new(gui, owner, initialLuck, now)
 	local luck = child(gui, "LuckMeter", "Frame")
 	local reveal = child(gui, "RevealInfo", "Frame")
 	local isTutorial = owner.options and owner.options.tutorial
+	local depthCast = not isTutorial and owner.options ~= nil and owner.options.depthCast == true
 	local self = setmetatable({
 		owner = owner,
 		luck = luck,
-		showLuck = not isTutorial,
+		showLuck = not isTutorial and not depthCast,
+		depthCast = depthCast,
 		reveal = reveal,
 		value = child(luck, "Value", "TextLabel"),
 		glow = child(luck, "Glow", "Frame"),
@@ -95,12 +117,15 @@ function FishingSequenceInfo.new(gui, owner, initialLuck, now)
 	self.value.TextColor3 = Color3.new(1, 1, 1)
 	self:SetCastProgress(0)
 	self.value.Text = "1X"
-	self:SetLuck(initialLuck or 1, now)
+	if depthCast then
+		self:_bindDepthCast(gui)
+	else
+		self:SetLuck(initialLuck or 1, now)
+	end
 	return self
 end
 
-function FishingSequenceInfo:SetCastProgress(progress: number)
-	local tier = math.min(math.floor(math.clamp(progress, 0, 1) * #LUCK_COLORS) + 1, #LUCK_COLORS)
+function FishingSequenceInfo:_setLuckColor(tier)
 	if tier == self.castColorTier then
 		return
 	end
@@ -108,6 +133,100 @@ function FishingSequenceInfo:SetCastProgress(progress: number)
 	local colors = LUCK_COLORS[tier]
 	local gradient = ColorSequence.new(Color3.fromHex(colors[1]), Color3.fromHex(colors[2]))
 	self.valueGradient.Color, self.glowGradient.Color = gradient, gradient
+end
+
+function FishingSequenceInfo:SetCastProgress(progress: number)
+	self:_setLuckColor(math.min(math.floor(math.clamp(progress, 0, 1) * #LUCK_COLORS) + 1, #LUCK_COLORS))
+end
+
+function FishingSequenceInfo:_bindDepthCast(gui)
+	local luck = self.luck
+	local word = child(luck, "Word", "TextLabel")
+	local label = gui:FindFirstChild("ZoneName") or gui:FindFirstChild("AreaName")
+	if label and label:IsA("TextLabel") then
+		self.owner:_save(label, { "Visible", "Text", "TextColor3", "TextStrokeColor3" })
+	else
+		label = word:Clone()
+		self.createdZoneLabel = label
+		label.Name = "ZoneName"
+		label.AnchorPoint = Vector2.new(0.5, 0)
+		label.Position = luck.Position + UDim2.new(0, 0,
+			luck.Size.Y.Scale * (1 - luck.AnchorPoint.Y), luck.Size.Y.Offset * (1 - luck.AnchorPoint.Y) + 3)
+		label.Size = UDim2.new(0.60, 0, luck.Size.Y.Scale * 0.32, luck.Size.Y.Offset * 0.32)
+		label.Parent = gui
+	end
+	label.Visible = false
+	local gradient = label:FindFirstChildOfClass("UIGradient")
+	if gradient then
+		self.owner:_save(gradient, { "Enabled" })
+		gradient.Enabled = false
+	end
+	local stroke = label:FindFirstChildOfClass("UIStroke")
+	if stroke then
+		self.owner:_save(stroke, { "Color" })
+	end
+	self.depthZoneLabel, self.depthZoneStroke = label, stroke
+	self.depthZoneScale = self.owner:_scale(label)
+	self.depthZoneBaseScale = self.depthZoneScale.Scale
+	self.depthFade, self.depthFadeProperties = 0, {}
+	local function track(instance, property)
+		self.owner:_save(instance, { property })
+		table.insert(self.depthFadeProperties, { instance = instance, property = property, base = instance[property] })
+	end
+	for _, text in { self.value, word, label } do
+		track(text, "TextTransparency")
+		track(text, "TextStrokeTransparency")
+		local textStroke = text:FindFirstChildOfClass("UIStroke")
+		if textStroke then
+			track(textStroke, "Transparency")
+		end
+	end
+end
+
+function FishingSequenceInfo:SetDepthCastDisplay(value, zone, settledAt)
+	self.depthCastValue = value
+	self.depthZone = zone
+	self.depthCastSettledAt = settledAt
+end
+
+function FishingSequenceInfo:_updateDepthCast(now, blocked)
+	if not self.depthCastValue or self.depthCastFinished then
+		return
+	end
+	local settledAt = self.depthCastSettledAt
+	local fade = if settledAt then math.clamp((now - settledAt - DEPTH_CAST_HOLD) / DEPTH_CAST_FADE, 0, 1) else 0
+	local visible = not blocked and fade < 1
+	local zone, label = self.depthZone, self.depthZoneLabel
+	if visible and not self.luck.Visible then
+		self.pulseAt = now
+	end
+	self.luck.Visible, label.Visible = visible, visible and zone ~= nil
+	if label.Visible then
+		if self.depthZoneId ~= zone.ZoneId then
+			self.depthZoneId, self.depthZoneChangedAt = zone.ZoneId, now
+			local color = Color3.fromHex(ZONE_COLORS[zone.ZoneId] or "FFFFFF"):Lerp(Color3.new(1, 1, 1), 0.32)
+			local strokeColor = color:Lerp(Color3.new(0, 0, 0), 0.68)
+			label.Text, label.TextColor3, label.TextStrokeColor3 = zone.DisplayName, color, strokeColor
+			if self.depthZoneStroke then
+				self.depthZoneStroke.Color = strokeColor
+			end
+		end
+		local t = math.clamp((now - self.depthZoneChangedAt) / 0.35, 0, 1)
+		self.depthZoneScale.Scale = self.depthZoneBaseScale * (1 + 0.3 * (1 - t) ^ 2 * math.cos(t * math.pi))
+	end
+	-- CatchChance clones the meter, so restore its authored opacity before handing off.
+	fade = if visible then fade else 0
+	if fade ~= self.depthFade then
+		self.depthFade = fade
+		for _, entry in self.depthFadeProperties do
+			entry.instance[entry.property] = entry.base + (1 - entry.base) * fade
+		end
+	end
+	if visible then
+		self:SetLuck(self.depthCastValue, now, true)
+	else
+		self.depthCastFinished = true
+	end
 end
 
 function FishingSequenceInfo:SetLuck(value, now, immediate)
@@ -142,6 +261,9 @@ function FishingSequenceInfo:_updateLuck(now)
 	self.lastWhole, self.lastStep = whole, step
 	if wholeChanged then
 		self.pulseAt = now
+		if self.depthCast then
+			self:_setLuckColor(math.clamp(whole, 1, #LUCK_COLORS))
+		end
 	end
 	if self.audioReady and self.luck.Visible and self.owner.phase ~= "Preparing" and (wholeChanged or stepChanged) then
 		-- 每次采样只提示当前档位，整数优先；静音时也消费变化，不延迟补播。
@@ -153,11 +275,13 @@ function FishingSequenceInfo:_updateLuck(now)
 			self.owner:_sound("LuckTick", nil, pitch)
 		end
 	end
-	self.value.Text = string.format("%.0fX", math.ceil(self.shown))
+	self.value.Text = if self.depthCast then string.format("%.2fX", self.shown)
+		else string.format("%.0fX", math.ceil(self.shown))
 	local progress = if self.pulseAt then math.clamp((now - self.pulseAt) / 0.5, 0, 1) else 1
 	local strength = (1 - progress) ^ 2
 	self.scale.Scale = self.baseScale * (1 + 0.45 * strength * math.cos(progress * math.pi * 4))
-	self.glow.BackgroundTransparency = self.glowTransparency + (0.55 - self.glowTransparency) * strength
+	local glowTransparency = self.glowTransparency + (0.55 - self.glowTransparency) * strength
+	self.glow.BackgroundTransparency = glowTransparency + (1 - glowTransparency) * (self.depthFade or 0)
 end
 
 function FishingSequenceInfo.FillReveal(reveal, item, weight, mutation, isNew)
@@ -238,7 +362,14 @@ function FishingSequenceInfo:Update(now, bite, guideVisible: boolean?)
 	local guideHandOff = guideVisible == false and phase == "Struggling" and timeline.awaitingHook
 	local preview = self.shadowSeen and guideVisible ~= true
 		and (phase == "Approaching" or phase == "Holding" or phase == "Nibbling" or phase == "Bite" or guideHandOff)
-	self.luck.Visible, self.reveal.Visible = self.showLuck and not revealed and not target and not self.shadowSeen, revealed
+	local blocked = revealed or target ~= nil or self.shadowSeen
+	if self.depthCast then
+		self:_updateDepthCast(now, blocked or phase == "Bite" or phase == "Struggling"
+			or (self.owner.phase ~= "Flying" and self.owner.phase ~= "Waiting"))
+	else
+		self.luck.Visible = self.showLuck and not blocked
+	end
+	self.reveal.Visible = revealed
 	self:_updateLuck(now)
 	if preview or target then
 		self.chance = self.chance or FishingChanceReveal.new(self.luck)
@@ -267,6 +398,10 @@ function FishingSequenceInfo:Update(now, bite, guideVisible: boolean?)
 end
 
 function FishingSequenceInfo:Destroy()
+	if self.createdZoneLabel then
+		self.createdZoneLabel:Destroy()
+		self.createdZoneLabel = nil
+	end
 	if self.chance then
 		self.chance:Destroy()
 		self.chance = nil
